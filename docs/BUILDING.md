@@ -1,4 +1,4 @@
-# Building OpenPotassiun3
+# Building OpenPotassium
 
 Everything is built from source in this repository using the vendored
 dependencies under `third_party/`.

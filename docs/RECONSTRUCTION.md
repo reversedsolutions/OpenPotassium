@@ -2,7 +2,7 @@
 
 ## Method
 
-The code in OpenPotassiun3 is a reconstruction produced by **static analysis**
+The code in OpenPotassium is a reconstruction produced by **static analysis**
 of an original application binary and its derived unpacked stages, followed by
 source compilation. No original or rebuilt binary was executed or loaded
 during analysis or validation.

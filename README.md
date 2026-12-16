@@ -1,4 +1,4 @@
-# OpenPotassiun3
+# OpenPotassium
 
 **Reconstructed by Reversed — https://discord.gg/dH9WcTNTTU**
 
@@ -36,7 +36,7 @@ LPeg 1.1.0, Lua 5.1.5). No prebuilt `.lib` files are used.
 ## Repository layout
 
 ```text
-OpenPotassiun3/
+OpenPotassium/
 ├── .editorconfig              Editor conventions
 ├── .gitattributes             Line-ending and binary rules
 ├── .gitignore                 Build outputs and local-only files

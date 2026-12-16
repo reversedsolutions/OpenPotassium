@@ -1,6 +1,6 @@
 # Architecture
 
-OpenPotassiun3 is split into six source components that reproduce the
+OpenPotassium is split into six source components that reproduce the
 corresponding stages of the original application. All compiled third-party
 libraries come from `third_party/` through `cmake/PotassiumDeps.cmake` and use
 the static `/MT` CRT, matching the original Stage-2 binaries.

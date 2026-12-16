@@ -1,4 +1,4 @@
-OpenPotassiun3 - provenance of binary assets under src/frontend/assets
+OpenPotassium - provenance of binary assets under src/frontend/assets
 ====================================================================
 
 Nothing in this folder is code, and nothing here is required for the build
@@ -45,7 +45,7 @@ login-bg.jpg (1920x1080)
 login-halloween.png (1672x941)
 sirmeme.png (500x500, transparent)
 login-winter.svg
-    Original decorative artwork generated for OpenPotassiun3 as part of the
+    Original decorative artwork generated for OpenPotassium as part of the
     license audit. The previous files were unlicensed visual assets carried
     over from the original application; they were replaced with these
     MIT-licensed (project license) gradient/geometric placeholders so the

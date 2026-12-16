@@ -1,6 +1,6 @@
 # Third-party components and provenance
 
-OpenPotassiun3 source is MIT-licensed (see `LICENSE`). This file records the
+OpenPotassium source is MIT-licensed (see `LICENSE`). This file records the
 licenses of the bundled dependencies and the provenance of recovered data.
 Full license texts live in `third_party/<component>/` and in `LICENSES/`.
 

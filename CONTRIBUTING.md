@@ -1,6 +1,6 @@
 # Contributing
 
-OpenPotassiun3 is a static-reconstruction project. Contributions should keep
+OpenPotassium is a static-reconstruction project. Contributions should keep
 the tree self-contained, reproducible from source and legally clean.
 
 ## Ground rules

@@ -1,6 +1,6 @@
 # Security policy and risk notice
 
-OpenPotassiun3 is an educational/static-reconstruction codebase. It has **not**
+OpenPotassium is an educational/static-reconstruction codebase. It has **not**
 undergone a security audit and its runtime behavior has not been tested.
 
 ## Risk notice
