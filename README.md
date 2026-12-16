@@ -1,3 +1,19 @@
+<p align="center">
+  <a href="https://discord.gg/dH9WcTNTTU">
+    <img src="assets/banner.png" alt="Reversed Solutions" width="350" />
+  </a>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/C%2B%2B-20_Win64-3f3f46?style=for-the-badge&logo=cplusplus&logoColor=ffffff&labelColor=09090b" alt="C++20 Win64" />
+  <img src="https://img.shields.io/badge/Rust-Tauri_2-52525b?style=for-the-badge&logo=rust&logoColor=ffffff&labelColor=09090b" alt="Rust Tauri 2" />
+  <img src="https://img.shields.io/badge/Vue.js-3-3f3f46?style=for-the-badge&logo=vuedotjs&logoColor=ffffff&labelColor=09090b" alt="Vue 3" />
+  <img src="https://img.shields.io/badge/CMake-3.20%2B-52525b?style=for-the-badge&logo=cmake&logoColor=ffffff&labelColor=09090b" alt="CMake 3.20+" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-18181b?style=for-the-badge&labelColor=09090b" alt="MIT License" />
+  </a>
+</p>
+
 # OpenPotassium
 
 **Reconstructed by Reversed — https://discord.gg/dH9WcTNTTU**
@@ -51,6 +67,8 @@ OpenPotassium/
 │   ├── RECONSTRUCTION.md      Method, coverage and documented fidelity gaps
 │   └── evidence/              Upstream fingerprints used during reconstruction
 ├── LICENSES/                  Additional third-party license texts
+├── assets/
+│   └── banner.png             Reversed Solutions banner
 ├── cmake/
 │   └── PotassiumDeps.cmake    Shared build definitions for vendored deps
 ├── public/

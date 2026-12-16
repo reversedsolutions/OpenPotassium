@@ -56,6 +56,11 @@ Full license texts are in `LICENSES/`.
   placeholders generated for this repository (see `src/frontend/assets/ASSETS.txt`);
   they are not copies of the original application's unlicensed artwork.
 
+## Project branding
+
+- `assets/banner.png` — Reversed Solutions banner supplied by the project
+  author for this repository.
+
 ## Recovered factual data
 
 - `src/executor/src/roblox/class_tables.cpp`, `class_icons.cpp`, `src/tauri/defs/potassium.d.luau`
