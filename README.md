@@ -41,7 +41,8 @@ OpenPotassiun3/
 ├── .gitattributes             Line-ending and binary rules
 ├── .gitignore                 Build outputs and local-only files
 ├── AUTHORS.md                 Credits (Reversed)
-├── LICENSE                    MIT license + notice
+├── LICENSE                    MIT license
+├── NOTICE.md                  Affiliation and redistribution notice
 ├── THIRD_PARTY.md             Dependency licenses, attributions and provenance
 ├── README.md
 ├── docs/
