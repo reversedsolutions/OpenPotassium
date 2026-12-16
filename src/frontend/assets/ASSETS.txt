@@ -1,0 +1,67 @@
+OpenPotassiun3 - provenance of binary assets under src/frontend/assets
+====================================================================
+
+Nothing in this folder is code, and nothing here is required for the build
+to succeed: every file is a static asset referenced by src/frontend/styles
+and src/frontend/App.vue / components. You can replace any of them without
+touching source.
+
+FONTS (SIL Open Font License 1.1 - full text: /LICENSES/OFL-1.1.txt)
+-------------------------------------------------------------------
+jetbrains-mono-latin-400.woff2
+    JetBrains Mono, Regular 400, latin subset.
+    Upstream: https://github.com/JetBrains/JetBrainsMono
+    Copyright 2020 The JetBrains Mono Project Authors.
+    License: SIL OFL 1.1.
+
+rubik-latin-400.woff2
+    Rubik, Regular 400, latin subset.
+    Upstream: https://github.com/googlefonts/rubik
+    Copyright 2015 The Rubik Project Authors.
+    License: SIL OFL 1.1.
+
+rubik-latin-450-italic.woff2
+    Rubik, Light 450 Italic, latin subset (family name inside the file is
+    "Rubik Light").
+    Upstream: https://github.com/googlefonts/rubik
+    Copyright 2015 The Rubik Project Authors.
+    License: SIL OFL 1.1.
+
+noto-color-emoji.woff2
+    Noto Color Emoji.
+    Upstream: https://github.com/googlefonts/noto-emoji
+    Copyright 2013 Google Inc.
+    License: SIL OFL 1.1.
+
+The font family names were read from the name table (nameID 1) of each
+woff2 file, so the attribution above matches the actual file contents.
+
+The Segoe UI faces used by styles/themes_and_global.css are referenced with
+local() only. No Microsoft font file is redistributed here.
+
+IMAGES AND VECTORS
+------------------
+login-bg.jpg (1920x1080)
+login-halloween.png (1672x941)
+sirmeme.png (500x500, transparent)
+login-winter.svg
+    Original decorative artwork generated for OpenPotassiun3 as part of the
+    license audit. The previous files were unlicensed visual assets carried
+    over from the original application; they were replaced with these
+    MIT-licensed (project license) gradient/geometric placeholders so the
+    source tree contains no unlicensed creative artwork. They are fully
+    replaceable via CSS/frontend edits.
+
+TAURI WINDOW ICONS (src/tauri/icons)
+------------------------------------
+32x32.png, 128x128.png, 128x128@2x.png, icon.ico
+    Original MIT-licensed placeholder application icons generated for this
+    repository (rounded gradient tile with a "P" glyph; icon.ico packs the
+    32, 128 and 256 px PNG images). They replace the former logo-derived
+    icons during the license audit.
+
+PUBLIC FAVICON (public/icon.svg)
+--------------------------------
+icon.svg
+    Original MIT-licensed placeholder favicon matching the window icon.
+    Referenced by index.html.

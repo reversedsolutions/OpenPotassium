@@ -1,0 +1,35 @@
+# Build outputs and caches (regenerable, never commit)
+node_modules/
+dist/
+target/
+build/
+build_*/
+*.obj
+*.o
+*.lib
+*.exp
+*.ilk
+*.pdb
+__pycache__/
+*.pyc
+
+# Local WDK cache from NuGet (Microsoft SDK, not redistributable as source)
+build/wdk-nuget/
+
+# Never commit original reference binaries or local analysis evidence
+OpXOyuApWKTlFzrV/
+analysis/
+*.exe.gz
+Potassium_stage2/
+Potassium_unpacked/
+
+# Proprietary third-party driver blob supplied locally at configure time
+iqvw64e.sys
+
+# IDE / OS files
+.vs/
+.idea/
+*.user
+Thumbs.db
+Desktop.ini
+imgui.ini

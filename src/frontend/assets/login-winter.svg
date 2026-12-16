@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#050b1c"/>
+      <stop offset="0.55" stop-color="#12315c"/>
+      <stop offset="1" stop-color="#89c6dd"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#e8f7ff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#bfe6ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <circle cx="1480" cy="250" r="240" fill="url(#glow)"/>
+  <circle cx="1480" cy="250" r="54" fill="#f4fbff"/>
+  <g fill="#ffffff">
+    <circle cx="120" cy="110" r="2"/><circle cx="360" cy="190" r="1.6"/><circle cx="620" cy="90" r="2.2"/>
+    <circle cx="840" cy="230" r="1.4"/><circle cx="1100" cy="130" r="2"/><circle cx="1320" cy="340" r="1.5"/>
+    <circle cx="1720" cy="120" r="1.8"/><circle cx="1810" cy="420" r="1.5"/><circle cx="250" cy="430" r="1.7"/>
+    <circle cx="540" cy="370" r="1.3"/><circle cx="930" cy="420" r="1.6"/><circle cx="1600" cy="540" r="1.4"/>
+    <circle cx="70" cy="640" r="1.5"/><circle cx="430" cy="600" r="1.2"/><circle cx="760" cy="560" r="1.5"/>
+  </g>
+  <path d="M0 820 L280 640 L520 790 L820 570 L1120 810 L1420 660 L1720 780 L1920 690 L1920 1080 L0 1080 Z" fill="#0b1f3a" opacity="0.9"/>
+  <path d="M0 900 L240 780 L520 890 L800 730 L1080 900 L1380 790 L1660 900 L1920 820 L1920 1080 L0 1080 Z" fill="#071528"/>
+  <g fill="#ffffff" opacity="0.75">
+    <circle cx="180" cy="300" r="3"/><circle cx="320" cy="520" r="2.6"/><circle cx="500" cy="160" r="2.4"/>
+    <circle cx="710" cy="310" r="3"/><circle cx="960" cy="170" r="2.4"/><circle cx="1220" cy="460" r="2.8"/>
+    <circle cx="1450" cy="120" r="2.2"/><circle cx="1650" cy="300" r="3"/><circle cx="1800" cy="580" r="2.5"/>
+    <circle cx="90" cy="540" r="2.2"/><circle cx="640" cy="520" r="2.5"/><circle cx="1040" cy="560" r="2.2"/>
+    <circle cx="1340" cy="580" r="2.6"/><circle cx="240" cy="760" r="2.2"/><circle cx="1520" cy="700" r="2.4"/>
+  </g>
+</svg>

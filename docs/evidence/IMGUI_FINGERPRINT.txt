@@ -1,0 +1,174 @@
+# Dear ImGui fingerprint (B5)
+
+Pinned upstream: **`ocornut/imgui`, tag `v1.91.6-docking`** (docking branch,
+released 2024-12-11). The B5 executor was built on 2026-12-02, so this is a
+deliberate pin of an older docking release, not the newest tag at build time.
+
+## Evidence
+
+| anchor | address | evidence |
+|---|---|---|
+| `GImGui` | `0x1804F3AE0` | written by the inlined `ImGui::CreateContext` block in `FUN_1802C4B40` at `0x1802C4CD0` / `0x1802C4CE1`; read by every identified ImGui function |
+| `ImGuiContext` constructor | `0x18009BD80` | 3,562-byte constructor; initialises `CurrentWindow`, `Viewports`, `SettingsHandlers`, `DockContext` and the rest of the context |
+| `ImGui::Initialize` | `0x18009CCB0` | 1,869-byte function; registers the `Window`, `Table` and `Docking` settings handlers at `GImGui + 0x27A8` and sets up `Viewports` at `GImGui + 0x2000` |
+| inlined `ImGui::CreateContext` | `0x1802C4B40` | `mov ecx, 0x2B28` at `0x1802C4C97` -> `malloc(0x2B28)`, construct with `0x18009BD80`, set `GImGui`, call `0x18009CCB0`, restore the previous context |
+| `BeginTooltipEx`-style helper | `0x1800B2F60` | reads `CurrentWindow` at `GImGui + 0x14A8`; hashes `##Tooltip_Hidden` with the CRC32c table |
+| `ImGui::AddFontDefault` | `0x1800D0480` | 646-byte function; `malloc(0xA0F8)` for the decoded TTF, then `AddFontFromMemoryTTF`-style call; contains `ProggyClean.ttf, %dpx` at `0x180483BE8` |
+| CRC32c lookup table | `0x18043B3B0` | 256 x `u32`; first entries `00000000 03836BF2 F7703BE1 F4F35013`; referenced by 25 hash sites in the corpus |
+| legacy CRC32 table | `0x1804357D0` | also present, but not referenced by the ImGui hash sites (likely zlib/stb_image) |
+
+`IMGUI_VERSION` and the `GetVersion()` string are absent because the app never
+calls `GetVersion()`, so `/OPT:REF` drops the function and its literal. The
+absence is not caused by xorstr; this dump is post-mapping and the ImGui
+strings are plaintext.
+
+## Structural fingerprint
+
+The binary's `ImGuiContext` layout was measured from the constructor and the
+inlined `CreateContext`; the candidate layouts were compiled from the upstream
+docking headers with the local Zig 0.17.1 clang front end (Windows x64, same
+standard-layout ABI as MSVC).
+
+| field | B5 (observed / header) | v1.91.6-docking | v1.91.5-docking | v1.91.7-docking | v1.91.8-docking |
+|---|---:|---:|---:|---:|---:|
+| `sizeof(ImGuiContext)` | `0x2B28` | `0x2B28` | `0x2B28` | `0x2B38` | `0x2B60` |
+| `offsetof(CurrentWindow)` | `0x14A8` | `0x14A8` | `0x14A8` | `0x14A8` | `0x14D0` |
+| `offsetof(SettingsHandlers)` | `0x27A8` | `0x27A8` | `0x27A8` | `0x27B8` | `0x27E0` |
+| `offsetof(Viewports)` | `0x2000` | `0x2000` | `0x2000` | `0x2008` | `0x2030` |
+| `offsetof(DockContext)` | `0x2750` | `0x2750` | `0x2750` | `0x2760` | `0x2788` |
+| `sizeof(ImGuiIO)` | `0xBD8` | `0xBD8` | `0xBD8` | `0xBD8` | `0xC00` |
+| `sizeof(ImGuiStyle)` | `0x4A8` | `0x4A8` | `0x4A8` | `0x4A8` | `0x4A8` |
+| CRC32 table | CRC32c | CRC32c | legacy | CRC32c | CRC32c |
+
+Only `sizeof(ImGuiContext)`, `CurrentWindow`, `SettingsHandlers`, `Viewports`
+and the CRC32c table are directly observed in B5. `DockContext`, `ImGuiIO` and
+`ImGuiStyle` are shown from the matching header layout; they are consistent but
+not independent binary measurements.
+
+The layout narrows the candidate set to `v1.91.5-docking` and
+`v1.91.6-docking`. The CRC32 table breaks the tie: 1.91.6 changed
+`GCrc32LookupTable` from the legacy CRC32 table to CRC32c (see the 1.91.6
+changelog, "changed CRC32 table from CRC32-adler to CRC32c polynomial"). The
+25 ImGui hash sites in B5 all index the CRC32c table at `0x18043B3B0`, so the
+core is **1.91.6**, not 1.91.5.
+
+The docking branch is proven independently of the version by
+`ImGui::Initialize` (`0x18009CCB0`), which registers the docking-only
+`Docking` settings handler. The handler type name is built on the stack (the
+decompiler shows the immediate bytes `44 6f 63 6b 69 6e 67`, `"Docking"`), which
+is why a plain `.rdata` scan for the word `docking` finds nothing. The same
+function initialises the `Viewports` vector at `GImGui + 0x2000`, a field that
+does not exist in the master branch's `ImGuiContext`.
+
+## Reproduction
+
+Fetch the docking headers and compile the probe with the local Zig toolchain:
+
+```powershell
+$zig = "zig"  # ziglang (pip package ziglang) or a standalone zig.exe in PATH
+# headers: imgui.h, imgui_internal.h, imconfig.h, imstb_textedit.h
+# from https://raw.githubusercontent.com/ocornut/imgui/v1.91.6-docking/<file>
+@'
+#include "imgui.h"
+#include "imgui_internal.h"
+#include <cstdio>
+#include <cstddef>
+int main() {
+    printf("ctx=%zu io=%zu style=%zu curwin=%zu settings=%zu viewports=%zu dockctx=%zu\n",
+        sizeof(ImGuiContext), sizeof(ImGuiIO), sizeof(ImGuiStyle),
+        offsetof(ImGuiContext, CurrentWindow),
+        offsetof(ImGuiContext, SettingsHandlers),
+        offsetof(ImGuiContext, Viewports),
+        offsetof(ImGuiContext, DockContext));
+    return 0;
+}
+'@ | Set-Content probe.cpp
+& $zig c++ -std=c++11 -O1 -I . probe.cpp -o probe.exe
+.\probe.exe
+```
+
+Expected output:
+
+```text
+ctx=11048 io=3032 style=1192 curwin=5288 settings=10152 viewports=8192 dockctx=10064
+```
+
+(`0x2B28`, `0xBD8`, `0x4A8`, `0x14A8`, `0x27A8`, `0x2000`, `0x2750`.)
+
+## Backends
+
+`backends/imgui_impl_win32.cpp` and `backends/imgui_impl_dx11.cpp` at
+`v1.91.6-docking` contain `RtlVerifyVersionInfo`, `GetDpiForMonitor` and
+`shcore.dll`, matching the B5 backend strings. The IME helper at `0x1800C2060`
+is **not** part of upstream 1.91.6-docking (the upstream Win32 backend has no
+`ImmGetContext` calls); it is a Potassium-local Win32 backend patch.
+
+## ImGuiColorTextEdit base
+
+`TextEditor::LanguageDefinition::Lua()` at `0x1801076a0` and the tokenizer at
+`0x180107470` match `BalazsJako/ImGuiColorTextEdit` master at
+`2803948cb6e9` (2025-11-24, the last commit touching `TextEditor.cpp` before
+the B5 build):
+
+- the `LanguageDefinition` field order and byte offsets (`mName +0x00`,
+  `mKeywords +0x20`, `mIdentifiers +0x60`, `mPreprocessor +0xa0`,
+  `mCommentStart/End/SingleLineComment +0xe0/+0x100/+0x120`,
+  `mAutoIndentation +0x141`, `mTokenize +0x148`,
+  `mTokenRegexStrings +0x150`, `mCaseSensitive +0x168`) match `TextEditor.h`;
+- the seven Lua token regexes match the upstream strings exactly
+  (`L?\"(\\.|[^\"])*\"`, `\'[^\']*\'`, `0[xX][0-9a-fA-F]+[uU]?[lL]?[lL]?`,
+  `[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?[fF]?`,
+  `[+-]?[0-9]+[Uu]?[lL]?[lL]?`, `[a-zA-Z_][a-zA-Z0-9_]*`,
+  `[\[\]\{\}\!\%\^\&\*\(\)\-\+\=\~\|<>\?\/\;\,\.]`);
+- the keyword set is the 21 Lua keywords; the initializer decrypts each
+  string with the repeated mask `0xe52b9597a950b779` (`imm ^ mask`).
+
+The private fork differs from upstream in two proven ways:
+
+1. `mTokenize` is set to `0x180107470`, which is **not** new code: it is the
+   upstream C-style tokenizer lambda from `TextEditor.cpp` (the one installed by
+   `LanguageDefinition::CPlusPlus()`). Upstream `LanguageDefinition::Lua()`
+   leaves `mTokenize` null and relies on the regex list only. The compiler
+   inlined `TokenizeCStyleString`, `TokenizeCStyleCharacterLiteral`,
+   `TokenizeCStyleIdentifier` and `TokenizeCStylePunctuation` into the callback
+   and left `TokenizeCStyleNumber` outlined at `0x1801072a0`; the whitespace
+   skip is the same `isascii`/`isblank` loop. The returned `PaletteIndex` values
+   are upstream's enum: `0` Default, `2` Number, `3` String, `4` CharLiteral,
+   `5` Punctuation, `7` Identifier, `0x15` Max (no match). The 24-character
+   punctuation switch (`!%&()*+,-./:;<=>?[]^{|}~`) and the identifier rules
+   (`[A-Za-z_][A-Za-z0-9_]*`) are exactly upstream's.
+2. The identifier list is customized for the executor sandbox. The initializer
+   omits `dofile`, `loadfile`, `load`, `loadstring`, `getuservalue`, `create`,
+   `extract`, `maxinteger`, `mininteger`, `loadlib`, `searchpath`, `seeall`,
+   `preload`, `cpath`, `path`, `searchers`, `loaded`, `date`, `difftime`,
+   `execute`, `exit`, `getenv`, `rename`, `setlocale`, `time`, `tmpname`,
+   `dump`, `offset`, `codepoint`, `charpattern`, `os`, `package`, and adds
+   `getupvalues`, `warn` (Luau-specific) and 18 metamethods (`__index`,
+   `__newindex`, `__mode`, `__eq`, `__len`, `__lt`, `__le`, `__concat`,
+   `__call`, `__add`, `__sub`, `__mul`, `__div`, `__mod`, `__pow`, `__unm`,
+   `__metatable`, `__new`). `TEXTEDITOR_LANGUAGE.md` records the complete
+   decrypted list and the exact diff.
+
+The initializer's 16-byte buffers decrypt as
+`buffer[0..8] = data0 ^ 0xe52b9597a950b779` and
+`buffer[8..16] = data1 ^ 0x9b6b306643bc55c6`; 190 strings were recovered from
+the direct constant stores in `0x1801076a0`.
+
+The three 2025-11-24 upstream commits are recent-ImGui compatibility fixes
+(`GetKeyIndex`, `PushAllowKeyboardFocus`, warning cleanup). The binary links
+ImGui `v1.91.6-docking`, where `GetKeyIndex` is already obsolete, so the fork
+must include at least `7454c1f`; pinning the base to the later master HEAD
+`2803948cb6e9` is therefore the consistent choice. The exact private fork
+commit remains unknown.
+
+## Consequences
+
+- Treat ImGui core and its Win32/DX11 backends as upstream `v1.91.6-docking`
+  source, not as hand-reconstruction targets.
+- Do not use the master `v1.91.6` headers: the binary uses the docking
+  `ImGuiContext` layout (11,048 bytes) and the docking settings handler.
+- Treat `TextEditor` as upstream `BalazsJako/ImGuiColorTextEdit` at
+  `2803948cb6e9` plus the two fork changes above (sandboxed Lua identifier
+  list and installing the upstream C-style tokenizer for Lua). The exact
+  private fork commit is unknown.
+  The full decrypted language definition is in `TEXTEDITOR_LANGUAGE.md`.

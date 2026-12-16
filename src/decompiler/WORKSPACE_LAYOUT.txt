@@ -1,0 +1,116 @@
+# Stage-2 Decompiler Verbatim Rust Workspace Layout
+
+- **Binary SHA-256:** `eb9cdc2394b3a807de2edb19d7dc1b8115227e4bc5686a93cd9f712de5b4952f`
+- **Compiler:** `rustc e370b60cf2b0d3e4b55923ec1558c5b5f8970cfb` (`nightly-x86_64-pc-windows-msvc`)
+
+## Upstream base
+
+The crate layout and dependency versions match the public Medal decompiler
+(`shrimp-nz/medal`, active fork `scfmod/medal`). The closest public revision is
+`scfmod/medal` `51f217b850548a9613242c707452b3de04bb072a` (2026-02-18); the
+binary's toolchain commit is 2026-03-07, so the private Potassium fork is newer
+than that public HEAD. See
+`analysis/06_decompiled/B2_decompiler/FORK_LINEAGE.md` for the full evidence
+and the list of public forks checked.
+
+## Fork-specific modules
+
+These paths occur in B2's panic-location strings but in no public Medal fork:
+
+- `ast/src/inline_locals.rs` (counterpart of `ast/src/inline_temporaries.rs`)
+- `restructure/src/goto_lowering.rs`
+- `restructure/src/loop_recovery.rs`
+
+They are first-party Potassium changes and must be reconstructed from the
+binary, not pinned from upstream. The other 23 recovered `.rs` paths are
+shared with public Medal and are pinned by upstream revision/toolchain.
+
+The AST node tags are also fork-specific: tags `0..11` are the public `RValue`
+order and `12..32` are the public `Statement` order shifted by `+12`, with tag
+`33` additionally present. This means the module that defines the node enum
+(`ast/src/lib.rs` or a fork replacement) is modified too. See
+`analysis/06_decompiled/B2_decompiler/AST_LAYOUT.md`.
+
+## Reconstruction status
+
+- `cpp/main.cpp` and `crates/luau-lifter/src/lib.rs` are hand-reconstructed and
+  documented in place.
+- `restructure/src/loop_recovery.rs` is reconstructed in source-shaped form
+  (`analysis/06_decompiled/B2_decompiler/loop_recovery.pseudo.rs`):
+  - `recover(Block) -> Block` is `0x140173540`;
+  - core goto-to-loop conversion `0x14016ee30`;
+  - break rewrite `0x140171810` / `0x140172930`;
+  - goto-label collection `0x1401724b0`;
+  - unused-label removal `0x140170c10` / `0x140155120`;
+  - post-pass `0x140172030` / `0x140172b80`.
+  Only one post-pass detail remains open.
+- `restructure/src/goto_lowering.rs` has a readable reconstruction
+  (`goto_lowering.pseudo.rs`): entry pipeline, label analysis, all five
+  loop-to-goto arms (`If`, `While`, `Repeat`, `NumericFor`, `GenericFor`) with
+  their exact label order, the fresh-label generator, constructors, the
+  `while true` block worker with its per-block `if counter == index` guard
+  chain, and the recursive `0x14017b2a0` rewriter. The generic-for iteration
+  head (`0x14017dfb0`, `type(generator) == "function"` dispatch), the
+  numeric-for bound test (`0x14017a4d0`), the label-fact layout
+  (`0x14017d870`) and its resolution filter (`0x140189e10`) are decoded. The
+  entry fold (`0x140177740`, source `746-756`) clones the target label's
+  successors, strips every label (`0x14017ace0`) and splices them over the
+  single `Goto`; the block worker's for-next tail is decoded too
+  (`NumForNext` -> increment plus bound-check `If`, `GenericForNext` ->
+  iteration `If` plus `res_locals[0] ~= nil` check, suffix = rest of the arm
+  plus fallthrough). Dead-label cleanup, generator seeding and the final
+  for-scaffolding cleanup (`0x14018af40`) are decoded as well. The cleanup drops
+  a `NumForInit`/`NumForNext` whose expressions have no side effects, keeps only
+  the side effects otherwise (`NumForNext` becomes
+  `counter.0 = counter.1 + step`) and expands `GenericForNext` into the
+  iteration `If` plus `internal_control = res_locals[0]`. The local filter is
+  `counts[local] > 1 && keep.contains(local)` (`0x14019a630`); `counts` is the
+  number of basic blocks in which the local is read or written, and `keep` is
+  the union of all per-block read/write locals. The source names of the two
+  containers remain MEDIUM.
+- `ast/src/inline_locals.rs` has a readable architecture record
+  (`inline_locals.pseudo.rs`): fixpoint driver, two `FxHashMap<RcLocal, usize>`
+  count maps plus the `protected_locals` set, recursive walker, the combined
+  iterator-header/single-use-temporary pass with its merge tail, the
+  `contains_call` predicate (`0x1400dcfd0`), the generic RValue child collector
+  (`0x1400e1200`) and the `contains_index` predicate (`0x1400dcef0`). The
+  collectors are monomorphisations of the upstream `ast::LocalRw` trait and are
+  reconstructed from the public impls (`_fork_handlers/`, `_fork_localrw/`).
+- The B2 corpus is 1,551 functions with 0 decompile errors; the loop-recovery
+  band `0x140168000..0x140176000` is fully exported (317/317) and the
+  `inline_locals` callee/visitor frontier is closed (24/24), plus 14 phase-B
+  candidate-precheck visitors (`_fork_inline4/`), 5 std frontier callees
+  (`_fork_frontier/`), 46 collector arms, 11
+  `LocalRw` combiners, 4 AST clone/drop helpers (`_fork_clone/`, including the
+  4,125-byte `Statement::clone`) and 4 AST helper clones (`_fork_ast/`).
+- See `analysis/06_decompiled/B2_decompiler/FORK_MODULES.md` for the entry
+  points and function inventory, and `FORK_LINEAGE.md` for the upstream survey.
+
+## 26 Verbatim Workspace `.rs` Paths Recovered from `.rdata`
+
+- `ast/src/for.rs`
+- `ast/src/formatter.rs`
+- `ast/src/global.rs`
+- `ast/src/inline_locals.rs`
+- `ast/src/local_declarations.rs`
+- `ast/src/name_locals.rs`
+- `cfg/src/function.rs`
+- `cfg/src/ssa/construct.rs`
+- `cfg/src/ssa/destruct.rs`
+- `cfg/src/ssa/destruct/liveness.rs`
+- `cfg/src/ssa/inline.rs`
+- `cfg/src/ssa/param_dependency_graph.rs`
+- `cfg/src/ssa/structuring.rs`
+- `cfg/src/ssa/upvalues.rs`
+- `luau-lifter/src/deserializer/bytecode.rs`
+- `luau-lifter/src/deserializer/chunk.rs`
+- `luau-lifter/src/deserializer/constant.rs`
+- `luau-lifter/src/deserializer/function.rs`
+- `luau-lifter/src/lib.rs`
+- `luau-lifter/src/lifter.rs`
+- `restructure/src/conditional.rs`
+- `restructure/src/goto_lowering.rs`
+- `restructure/src/jump.rs`
+- `restructure/src/lib.rs`
+- `restructure/src/loop.rs`
+- `restructure/src/loop_recovery.rs`

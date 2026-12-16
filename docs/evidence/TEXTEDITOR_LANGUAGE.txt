@@ -1,0 +1,160 @@
+# ImGuiColorTextEdit - decrypted Lua language definition
+
+Provenance:
+
+- binary: `Potassium_stage2/stage2_executor_decrypted.pe.bin`
+- SHA-256: `06edf15d861ba1b8d9e1e4040a2549f8e6fd7fcdc7ea3493a668fd464f0a18a3`
+- image base: `0x180000000`
+- initializer: `0x1801076a0` (`TextEditor::LanguageDefinition::Lua()`)
+- tokenizer: `0x180107470` (`LanguageDefinition::mTokenize`)
+- number scanner: `0x1801072a0`
+
+## Decryption method
+
+Every short string is built as a 16-byte stack buffer:
+
+```text
+buffer[0..8]  = data0 ^ 0xe52b9597a950b779
+buffer[8..16] = data1 ^ 0x9b6b306643bc55c6
+```
+
+The decompiled initializer stores `data0`, `data1`, then the two masks, and
+XORs the pair. Reconstructing the 190 buffers from the direct constant stores
+gives the complete list below. The strings are inserted into the
+`LanguageDefinition` sets in this order; duplicates are present in the
+initializer and are collapsed by the `std::unordered_set`/`std::unordered_map`
+insertions.
+
+## Keywords (21)
+
+```text
+and break do else elseif end false for function if in local nil not or
+repeat return then true until while
+```
+
+## Identifiers
+
+Base globals:
+
+```text
+assert collectgarbage error getmetatable ipairs next pairs pcall print
+rawequal rawlen rawget rawset select setmetatable tonumber tostring type
+xpcall _G _VERSION
+```
+
+`bit32`:
+
+```text
+arshift band bnot bor bxor btest lrotate lshift replace rrotate rshift
+```
+
+`coroutine`:
+
+```text
+resume running status wrap yield isyieldable
+```
+
+`debug`:
+
+```text
+debug gethook getinfo getlocal getregistry getmetatable getupvalue
+getupvalues upvaluejoin upvalueid setuservalue sethook setlocal setmetatable
+setupvalue traceback
+```
+
+`io`:
+
+```text
+close flush input lines open output popen read tmpfile type write
+close flush lines read seek setvbuf write
+```
+
+`math`:
+
+```text
+abs acos asin atan ceil cos deg exp tointeger floor fmod ult log max min modf
+rad random randomseed sin sqrt string tan type atan2 cosh sinh tanh pow frexp
+ldexp log10 pi huge
+```
+
+`package` / `os` / `string`:
+
+```text
+module require clock
+byte char find format gmatch gsub len lower match rep reverse sub upper
+pack packsize unpack concat maxn insert pack unpack remove move sort
+char len codes
+```
+
+Library names:
+
+```text
+coroutine table string utf8 bit32 math debug warn
+```
+
+Metamethods:
+
+```text
+__index __newindex __gc __mode __eq __len __lt __le __concat __call __add
+__sub __mul __div __mod __pow __unm __metatable __tostring __new
+```
+
+## Comment and regex strings
+
+The tail of the initializer contains the single-quoted-string regex fragment
+`\'[^\']*\'`, the comment delimiters `--[[`, `]]`, `--`, and the language name
+`Lua`. The seven full token regexes match upstream and are listed in
+`IMGUI_FINGERPRINT.md`.
+
+## Difference from upstream `2803948cb6e9`
+
+The fork's list is sandboxed for the executor. Compared with upstream
+`BalazsJako/ImGuiColorTextEdit` `LanguageDefinition::Lua()`:
+
+- removed (33 upstream identifiers): `dofile`, `loadfile`, `load`,
+  `loadstring`, `getuservalue`, `create`, `extract`, `maxinteger`,
+  `mininteger`, `loadlib`, `searchpath`, `seeall`, `preload`, `cpath`, `path`,
+  `searchers`, `loaded`, `io`, `os`, `package`, `date`, `difftime`, `execute`,
+  `exit`, `getenv`, `rename`, `setlocale`, `time`, `tmpname`, `dump`,
+  `offset`, `codepoint`, `charpattern`;
+- added: `getupvalues`, `warn` (Luau) and 18 metamethods not present upstream
+  (`__index`, `__newindex`, `__mode`, `__eq`, `__len`, `__lt`, `__le`,
+  `__concat`, `__call`, `__add`, `__sub`, `__mul`, `__div`, `__mod`, `__pow`,
+  `__unm`, `__metatable`, `__new`; upstream only has `__gc` and `__tostring`);
+- kept: the duplicate entries of the upstream list (`type`, `close`, `flush`,
+  `lines`, `read`, `write`, `pack`, `unpack`, `getmetatable`, `setmetatable`).
+
+## Tokenizer
+
+`0x180107470` has the upstream `TokenizeCallback` signature
+`(in_begin, in_end, out_begin, out_end, PaletteIndex&)`. It is the upstream
+C-style tokenizer lambda from `TextEditor.cpp` (the one
+`LanguageDefinition::CPlusPlus()` installs), reused for Lua. The compiler
+inlined four helpers and left the number scanner as `0x1801072a0`:
+
+| token | PaletteIndex | source helper |
+|---|---|---|
+| `0` | Default | whitespace-only run |
+| `2` | Number | `TokenizeCStyleNumber` (`0x1801072a0`) |
+| `3` | String | `TokenizeCStyleString` (inlined) |
+| `4` | CharLiteral | `TokenizeCStyleCharacterLiteral` (inlined) |
+| `5` | Punctuation | `TokenizeCStylePunctuation` (inlined) |
+| `7` | Identifier | `TokenizeCStyleIdentifier` (inlined) |
+| `0x15` | Max | no match |
+
+The whitespace skip is `isascii` + `isblank`; the punctuation set is upstream's
+24 characters `!%&()*+,-./:;<=>?[]^{|}~`; identifiers are
+`[A-Za-z_][A-Za-z0-9_]*`. `0x1801072a0` handles decimal, fraction, exponent,
+hexadecimal (`0x`), binary (`0b`) and the `f`/`U`/`L` suffixes, matching
+`TokenizeCStyleNumber`.
+
+## Confidence
+
+- HIGH: the string bytes, the keyword/identifier/metamethod sets and the
+  tokenizer's return values, all read from the initializer's XOR buffers.
+- HIGH: the upstream base `2803948cb6e9` for the `LanguageDefinition` layout,
+  the seven regexes and the keyword set; the tokenizer is that revision's
+  C-style lambda, not new code.
+- MEDIUM: whether every removed identifier was removed deliberately for the
+  sandbox or by an older upstream list; the list above is what the binary
+  actually inserts.

@@ -1,0 +1,56 @@
+[package]
+name = "potassium-tauri"
+version = "1.8.0"
+edition = "2021"
+description = "100% statically reverse-engineered open-source reconstruction of Potassium.exe v1.8.0"
+license = "MIT"
+authors = ["Reversed (https://discord.gg/dH9WcTNTTU)"]
+
+[lib]
+name = "potassium_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+cc = "1"
+
+[dependencies]
+# Exact crate versions recovered from Potassium.exe .rdata Cargo registry paths
+anyhow = "1.0.102"
+axum = "0.8.9"
+base64 = "0.22.1"
+bytes = "1.11.1"
+chrono = "0.4.45"
+flate2 = "1.1.9"
+futures-util = "0.3.32"
+http = "1.4.1"
+once_cell = "1.21.4"
+rand_chacha = "0.9.0"
+regex = "1.12.3"
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "stream", "blocking"] }
+rmcp = { version = "2.2.0", features = ["server", "transport-streamable-http-server"] }
+schemars = "1.2.1"
+semver = "1.0.28"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.150"
+sha2 = "0.10"
+tauri = { version = "2.11.2" }
+tauri-plugin-opener = "2.5.4"
+tokio = { version = "1.52.3", features = ["full"] }
+tokio-tungstenite = "0.29.0"
+tokio-util = "0.7"
+toml_edit = "0.22.24"
+tower = "0.5.3"
+url = "2.5.8"
+uuid = { version = "1.23.2", features = ["v4"] }
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+winreg = "0.52.0"
+zip = "2.4.2"

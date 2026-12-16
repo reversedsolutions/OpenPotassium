@@ -1,0 +1,31 @@
+# Upstream base: scfmod/medal @ 51f217b (2026-02-18)
+# Fork delta: built as `staticlib` + `rlib` exporting `init_mimalloc_options` (@0x140009700),
+# `decompile_luau_bytecode` (@0x140008b30), and `free_decompiled_string` (@0x1400095d0)
+# to the cpp-httplib frontend (`cpp/main.cpp`), using `rayon-core = 1.12.1` and `nom = 7.1.3`.
+
+[package]
+name = "luau-lifter"
+version = "0.1.0"
+edition = "2021"
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+num_enum = "0.5.6"
+nom = "=7.1.3"
+nom-leb128 = "0.2.0"
+anyhow = { version = "1.0.53", features = ["backtrace"] }
+cfg = { path = "../cfg" }
+ast = { path = "../ast" }
+rustc-hash = "1.1.0"
+either = "1.6.1"
+petgraph = { git = "https://github.com/jujhar16/petgraph.git", rev = "b40d963" }
+restructure = { path = "../restructure" }
+itertools = "=0.10.5"
+indexmap = "=1.9.3"
+by_address = "1.1.0"
+rayon-core = "=1.12.1"
+triomphe = "0.1.8"
+parking_lot = "0.12.1"

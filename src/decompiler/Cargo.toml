@@ -1,0 +1,33 @@
+# Reconstructed Cargo workspace for B2 `stage2_Decompiler.exe`
+# Toolchain in binary : nightly-x86_64-pc-windows-msvc (rustc e370b60cf2b0d3e4b55923ec1558c5b5f8970cfb)
+# Upstream base       : scfmod/medal @ 51f217b850548a9613242c707452b3de04bb072a (2026-02-18)
+# Fork-only modules   : crates/ast/src/inline_locals.rs,
+#                       crates/restructure/src/loop_recovery.rs,
+#                       crates/restructure/src/goto_lowering.rs
+#
+# Exact crate versions recovered from B2 `.rdata` panic strings:
+#   array_tool = 1.0.3, crossbeam-deque = 0.8.5, crossbeam-epoch = 0.9.18,
+#   fixedbitset = 0.4.2, hashbrown = 0.12.3, indexmap = 1.9.3, itertools = 0.10.5,
+#   nom = 7.1.3, parking_lot_core = 0.9.10, rangemap = 1.5.1, rayon-core = 1.12.1,
+#   petgraph git rev b40d963 (github.com/jujhar16/petgraph branch ensure_len_resize_with).
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/ast",
+    "crates/cfg",
+    "crates/luau-lifter",
+    "crates/restructure",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+authors = [
+    "Mathias Pedersen <mathias.pedersen834@gmail.com>",
+    "Jujhar Singh <jujharsmc@gmail.com>",
+    "Amit Bashan <amit.bashan@icloud.com>",
+]
+
+[profile.release]
+lto = true
