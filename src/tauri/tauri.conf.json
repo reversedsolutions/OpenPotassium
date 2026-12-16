@@ -4,10 +4,10 @@
   "version": "1.8.0",
   "identifier": "com.pot.potassium-tauri",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm --prefix ../frontend run dev",
     "devUrl": "http://localhost:1420/",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../../dist"
+    "beforeBuildCommand": "npm --prefix ../frontend run build",
+    "frontendDist": "../frontend/dist"
   },
   "app": {
     "windows": [

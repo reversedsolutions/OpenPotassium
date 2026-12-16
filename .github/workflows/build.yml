@@ -1,0 +1,52 @@
+name: Build Windows x64
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix src/frontend
+
+      - name: Build components
+        shell: pwsh
+        run: powershell -File tools\build_all.ps1 -Component frontend,decompiler,injector,executor -Jobs 4
+
+      - name: Collect artifacts and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -Recurse -Force src/frontend/dist dist/frontend
+          Copy-Item -Force build/decompiler/Release/Decompiler.exe dist/
+          Copy-Item -Force build/injector/Release/PotassiumInjector.exe dist/
+          Copy-Item -Force build/executor/Release/Potassium.dll dist/
+          Get-ChildItem dist -Recurse -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          } | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenPotassium-win-x64
+          path: dist/

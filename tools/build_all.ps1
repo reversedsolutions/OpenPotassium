@@ -3,7 +3,7 @@
   Build every OpenPotassium component from source in this repo.
 
 .DESCRIPTION
-  B1 frontend : npm run build                      -> dist/
+  B1 frontend : npm --prefix src/frontend run build -> src/frontend/dist/
   B1 tauri    : cargo build --release (src/tauri)  -> src/tauri/target/release/potassium-tauri.exe
   B2 decompiler: cmake src/decompiler              -> build/decompiler/Decompiler.exe (cargo+mimalloc from source)
   B3 injector : cmake src/injector                 -> build/injector/Release/PotassiumInjector.exe (Crypto++ from source)
@@ -46,7 +46,7 @@ $results = @{}
 
 if ($Component -contains 'frontend') {
     $results.frontend = Invoke-Step 'B1 frontend (npm run build)' {
-        npm run build
+        npm --prefix src\frontend run build
     }
 }
 

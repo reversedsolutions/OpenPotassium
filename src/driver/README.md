@@ -18,6 +18,6 @@ Source files:
 - `src/unused/driver_unused.c` — traceability catalog
 
 Build with CMake from `src/driver` against the WDK (or the official
-`Microsoft.Windows.WDK.x64` NuGet package — see `docs/BUILDING.md`). After
+`Microsoft.Windows.WDK.x64` NuGet package). After
 building, the injector's embedded driver blob can be refreshed with
 `python tools/regen_embedded_potassium.py <path-to-potassium_driver.sys>`.

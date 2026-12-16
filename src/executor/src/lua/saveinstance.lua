@@ -5,7 +5,7 @@
 -- Pending Blocks : 0
 -- Upstream base  : DexSerializer by LorekeeperZinnia (MIT)
 --                  https://github.com/LorekeeperZinnia/DexSerializer
--- License        : MIT - see LICENSES/DexSerializer-MIT.txt
+-- License        : MIT
 
 local Main, Serializer, API, Settings, DefaultSettings, env
 

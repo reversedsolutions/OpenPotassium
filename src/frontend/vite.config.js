@@ -7,14 +7,14 @@ export default defineConfig({
   clearScreen: false,
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "src/frontend"),
+      "@": path.resolve(__dirname),
     },
   },
   server: {
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src/tauri/**", "**/src/driver/**", "**/src/injector/**", "**/src/executor/**"],
+      ignored: ["../tauri/**", "../decompiler/**", "../driver/**", "../injector/**", "../executor/**"],
     },
   },
 });

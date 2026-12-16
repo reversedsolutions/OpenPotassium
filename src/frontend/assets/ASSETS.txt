@@ -6,7 +6,7 @@ to succeed: every file is a static asset referenced by src/frontend/styles
 and src/frontend/App.vue / components. You can replace any of them without
 touching source.
 
-FONTS (SIL Open Font License 1.1 - full text: /LICENSES/OFL-1.1.txt)
+FONTS (SIL Open Font License 1.1)
 -------------------------------------------------------------------
 jetbrains-mono-latin-400.woff2
     JetBrains Mono, Regular 400, latin subset.

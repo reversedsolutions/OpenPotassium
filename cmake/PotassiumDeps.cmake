@@ -1,8 +1,8 @@
 # PotassiumDeps.cmake — targets for every vendored third-party dependency.
 #
-# Everything is built from the sources in ../third_party (pinned versions in
-# THIRD_PARTY.md). No prebuilt .lib from another machine, no tools_runtime
-# tree, no absolute paths outside this repository.
+# Every vendored dependency is built from the pinned sources in third_party/.
+# No prebuilt .lib from another machine, no tools_runtime tree, no absolute
+# paths outside this repository.
 #
 # All static targets use the /MT CRT (MultiThreaded), matching the original
 # Stage-2 binaries, which statically link the CRT.
@@ -24,13 +24,13 @@ macro(potassium_require_dir _dir _what)
     if(NOT IS_DIRECTORY "${_dir}")
         message(FATAL_ERROR
             "${_what} not found in '${_dir}'. "
-            "See THIRD_PARTY.md for the pinned source/version to vendor there.")
+            "Check third_party/ for the required vendored sources.")
     endif()
 endmacro()
 
 # ---------------------------------------------------------------- Crypto++
 # Folder is named "cryptopp" on purpose: sources include <cryptopp/sha.h>,
-# so the include root is third_party/ itself. Version 8.9.0 (see THIRD_PARTY.md).
+# so the include root is third_party/ itself. Version 8.9.0.
 function(potassium_add_cryptopp)
     if(TARGET cryptopp)
         return()
