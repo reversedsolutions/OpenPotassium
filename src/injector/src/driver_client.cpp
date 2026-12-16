@@ -84,22 +84,17 @@ uint64_t driver_alloc_memory(
     uint8_t stealth_mdl
 ) {
     std::lock_guard<std::mutex> lock(self->ioctl_mutex); // @0x14000258f _Mtx_lock
-    uint64_t out_addr = 0;                         // @0x1400025c2 ([rsp+0x70])
-    (void)reserved;                                // +0x08 is always zeroed (@0x1400025e3)
-
-#pragma pack(push, 1)
     struct {
         uint32_t  magic;         // +0x00: 0x0AD02A7B (@0x1400025d4)
         uint32_t  pid;           // +0x04 (@0x1400025dc)
-        uint64_t  zero08;        // +0x08: always 0 (@0x1400025e3)
+        uint64_t  zero08;        // +0x08: OUT mapped address (buffered response)
         uint64_t  size;          // +0x10 (@0x1400025e8)
         uint32_t  prot;          // +0x18: Protect, read by B4 @FUN_140001734 param_1[6]
         uint32_t  alloc_type;    // +0x1C: AllocationType, read by B4 @FUN_140001734 param_1[7]
         uint8_t   stealth_mdl;   // +0x20 (@0x140002604)
         uint8_t   pad[7];        // +0x21..0x27
-        uint64_t* out_mapped;    // +0x28 (@0x14000260d)
+        uint64_t  reserved28;    // +0x28: unused legacy output pointer slot
     } req{};
-#pragma pack(pop)
 
     req.magic = 0x0AD02A7Bu;
     req.pid = self->target_pid;
@@ -108,7 +103,6 @@ uint64_t driver_alloc_memory(
     req.prot = prot;
     req.alloc_type = alloc_type;
     req.stealth_mdl = stealth_mdl;
-    req.out_mapped = &out_addr;
 
     const BOOL ok = DeviceIoControl(
         self->device_handle,
@@ -120,12 +114,14 @@ uint64_t driver_alloc_memory(
         nullptr,
         nullptr
     );
-    return ok ? out_addr : 0;                      // @0x14000264c..0x140002663
+    // The driver returns the mapped address in the buffered request at +0x08;
+    // this avoids a kernel write to the caller's stack pointer.
+    return ok ? req.zero08 : 0;                    // @0x14000264c..0x140002663
 }
 
 // @0x1400196d0..0x140019c38: Opens `\\.\$rdp` directly if already mapped; otherwise loads Intel BYOVD
 // driver via `sub_140009d60()`, manual-maps embedded `potassium_driver.sys` (@0x14004f1e0) via `sub_140014620()`,
-// wipes & deletes Intel driver (`sub_14000c460()`), waits 2000ms, and retries `CreateFileW(L"\\\\.\\$rdp")`.
+// wipes & deletes Intel driver (`sub_14000c460()`), polls `CreateFileW(L"\\\\.\\$rdp")` for the device,
 bool driver_open_or_map_rdp(DriverClient* self) { // original: sub_1400196d0
     // @0x1400196fa..0x1400197c4: SSE2 xorstr_ `L"\\\\.\\$rdp"`
     static constexpr const wchar_t* kDeviceSymLink = L"\\\\.\\$rdp";
@@ -148,7 +144,7 @@ bool driver_open_or_map_rdp(DriverClient* self) { // original: sub_1400196d0
     uint32_t driver_status = 0;
     const uint64_t mapped_drv = kdmapper_map_driver(
         g_EmbeddedPotassiumDriver,                 // @0x14004f1e0
-        0,
+        sizeof(g_EmbeddedPotassiumDriver),
         0,
         false,
         true,
@@ -162,13 +158,15 @@ bool driver_open_or_map_rdp(DriverClient* self) { // original: sub_1400196d0
         return false;
     }
 
-    Sleep(2000);                                   // @0x14001985b..0x140019861
-
-    // @0x140019866..0x140019932: retry opening `\\.\$rdp`
-    h = CreateFileW(kDeviceSymLink, 0xC0000000u, 3u, nullptr, 3u, 0u, nullptr);
-    self->device_handle = h;
-    if (h != INVALID_HANDLE_VALUE && h != nullptr) { // @0x140019938..0x140019942
-        return true;
+    // DriverEntry now spawns initialization on a system thread and returns
+    // immediately; poll the symlink instead of relying on one fixed sleep.
+    for (int attempt = 0; attempt < 50; ++attempt) { // @0x14001985b..@0x140019942
+        Sleep(100);
+        h = CreateFileW(kDeviceSymLink, 0xC0000000u, 3u, nullptr, 3u, 0u, nullptr);
+        self->device_handle = h;
+        if (h != INVALID_HANDLE_VALUE && h != nullptr) {
+            return true;
+        }
     }
 
     // @0x140019948..0x140019c0e: SSE2 xorstr_ error dialog

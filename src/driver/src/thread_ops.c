@@ -1,72 +1,116 @@
 /*
- * [OpenPotassium] Reconstructed 1:1 from B4 Stage-2 Kernel Driver (`embedded_potassium_driver_1.sys`)
- * Source SHA-256 : 821c6e34cfea0ef0ee75947b5e1e523ea260515605feebfdceffd808a7667c6f
- * Origin VA      : @0x140001aac..0x140001bfb
- * Confidence     : ALTA (1.00 - 1:1 instruction match against x64 disassembly)
- * Pending Blocks : 0
+ * [OpenPotassium] Thread creation handler for the reconstructed driver.
+ *
+ * Safety rewrite: the original called ZwOpenProcess with kernel-stack pointers
+ * while PreviousMode was still UserMode (service probe rejection) and used an
+ * untrusted StartRoutine.  The handle/lookup now runs on a system thread with
+ * KernelMode PreviousMode; the start routine is validated as a user VA.
  */
 
 #include "driver_types.h"
 
-// @0x140001aac..0x140001bfb: IOCTL 0x225924 handler (`ZwOpenProcess` + `RtlCreateUserThread`)
+#define RDP_USER_ADDRESS_LIMIT 0x0000800000000000ULL
+
+typedef struct _RDP_CREATE_THREAD_WORK {
+    ULONG    ProcessId;
+    uint64_t StartRoutine;
+    NTSTATUS Status;
+    KEVENT   Done;
+} RDP_CREATE_THREAD_WORK;
+
+static VOID NTAPI rdp_create_thread_worker(PVOID context) {
+    RDP_CREATE_THREAD_WORK* work = (RDP_CREATE_THREAD_WORK*)context;
+
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    CLIENT_ID cid;
+    cid.UniqueProcess = (HANDLE)(ULONG_PTR)work->ProcessId;
+    cid.UniqueThread = NULL;
+
+    HANDLE process_handle = NULL;
+    NTSTATUS status = ZwOpenProcess(&process_handle, 0x1FFFFFu, &oa, &cid);
+    if (NT_SUCCESS(status) && process_handle != NULL) {
+        HANDLE thread_handle = NULL;
+        status = RtlCreateUserThread(
+            process_handle,
+            NULL,
+            TRUE,
+            0,
+            0,
+            0,
+            (PVOID)(ULONG_PTR)work->StartRoutine,
+            NULL,
+            &thread_handle,
+            NULL
+        );
+        if (NT_SUCCESS(status) && thread_handle != NULL) {
+            NTSTATUS resume_status = ZwResumeThread(thread_handle, NULL);
+            if (!NT_SUCCESS(resume_status)) {
+                status = resume_status;
+            }
+            ZwClose(thread_handle);
+        } else if (NT_SUCCESS(status)) {
+            status = STATUS_UNSUCCESSFUL;
+        }
+        ZwClose(process_handle);
+    } else if (NT_SUCCESS(status)) {
+        status = STATUS_UNSUCCESSFUL;
+    }
+
+    work->Status = status;
+    KeSetEvent(&work->Done, IO_NO_INCREMENT, FALSE);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+// IOCTL 0x225924: create a user thread in the target process.
 NTSTATUS rdp_ioctl_create_thread(RDP_CREATE_THREAD_REQ* req) {
-    if (req->Magic != RDP_MAGIC || req->ProcessId == 0) {               // @0x140001abc..0x140001ad1
-        return STATUS_ACCESS_DENIED;                                    // 0xC0000022 @0x140001beb
+    if (req == NULL || req->Magic != RDP_MAGIC || req->ProcessId == 0) {
+        return STATUS_ACCESS_DENIED;
+    }
+    if (req->StartRoutine == 0 || req->StartRoutine >= RDP_USER_ADDRESS_LIMIT) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_STATE;
     }
 
     PEPROCESS target_proc = NULL;
-    if (PsLookupProcessByProcessId((HANDLE)(intptr_t)req->ProcessId, &target_proc) < 0) { // @0x140001ae6
-        return STATUS_INVALID_PARAMETER;                                // 0xC000000D @0x140001af0
-    }
-
-    CLIENT_ID cid;
-    cid.UniqueProcess = (HANDLE)(intptr_t)req->ProcessId;               // @0x140001afa..0x140001b05
-    cid.UniqueThread = NULL;                                            // @0x140001b26
-
-    OBJECT_ATTRIBUTES oa;                                               // @0x140001b0d..0x140001b43
-    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL); // Attributes = 0x200 @0x140001b1a
-
-    HANDLE proc_handle = NULL;                                          // @0x140001b43
-    NTSTATUS status = ZwOpenProcess(&proc_handle, 0x1FFFFFu, &oa, &cid); // @0x140001b4b
-    if (status < 0) {
-        _mm_lfence();                                                   // @0x140001b57
-        ObfDereferenceObject(target_proc);                              // @0x140001bc9
-        return status;
-    }
-
-    HANDLE thread_handle = NULL;                                        // @0x140001b70
-    CLIENT_ID thread_cid = {0};                                         // @0x140001ba9
-    status = RtlCreateUserThread(
-        proc_handle,                                                    // @0x140001b5c
-        NULL,                                                           // @0x140001b90
-        TRUE,                                                           // CreateSuspended = 1 @0x140001b84
-        0,                                                              // @0x140001b7d
-        0,                                                              // @0x140001ba0
-        0,                                                              // @0x140001b97
-        (PVOID)req->StartRoutine,                                       // @0x140001b80..0x140001b92
-        NULL,                                                           // @0x140001b87
-        &thread_handle,                                                 // @0x140001b78
-        &thread_cid                                                     // @0x140001b64
+    NTSTATUS status = PsLookupProcessByProcessId(
+        (HANDLE)(ULONG_PTR)req->ProcessId,
+        &target_proc
     );
+    if (!NT_SUCCESS(status) || target_proc == NULL) {
+        return NT_SUCCESS(status) ? STATUS_INVALID_PARAMETER : status;
+    }
+    ObfDereferenceObject(target_proc);
 
-    if (status < 0) {
-        _mm_lfence();                                                   // @0x140001bb8
-        ZwClose(proc_handle);                                           // @0x140001bbf
-        ObfDereferenceObject(target_proc);                              // @0x140001bc9
+    RDP_CREATE_THREAD_WORK work;
+    RtlZeroMemory(&work, sizeof(work));
+    work.ProcessId = (ULONG)req->ProcessId;
+    work.StartRoutine = req->StartRoutine;
+    KeInitializeEvent(&work.Done, NotificationEvent, FALSE);
+
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    HANDLE thread_handle = NULL;
+    status = PsCreateSystemThread(
+        &thread_handle,
+        THREAD_ALL_ACCESS,
+        &oa,
+        NULL,
+        NULL,
+        rdp_create_thread_worker,
+        &work
+    );
+    if (!NT_SUCCESS(status)) {
         return status;
     }
-
-    // OpenPotassium functional fix (deviation from 1:1, documented):
-    // The original creates the thread suspended and leaks thread_handle
-    // (@0x140001b84..0x140001be7), so StartRoutine never runs. Resume it,
-    // then close the handle. This is one candidate cause of the reported
-    // SYSTEM_SERVICE_EXCEPTION bugchecks blamed on the random-named driver.
-    if (thread_handle) {
-        ZwResumeThread(thread_handle, NULL);                            // @0x140001bdb (added)
-        ZwClose(thread_handle);                                         // @0x140001bdb (added)
+    if (thread_handle == NULL) {
+        return STATUS_UNSUCCESSFUL;
     }
 
-    ZwClose(proc_handle);                                               // @0x140001bd7
-    ObfDereferenceObject(target_proc);                                  // @0x140001be1
-    return STATUS_SUCCESS;                                              // @0x140001be7
+    KeWaitForSingleObject(&work.Done, Executive, KernelMode, FALSE, NULL);
+    ZwClose(thread_handle);
+    return work.Status;
 }

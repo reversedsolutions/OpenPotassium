@@ -6,6 +6,10 @@
  * Origin VA      : @0x140001000..0x140002066 (.text), @0x140004000..0x1400044b8 (.data)
  * Confidence     : ALTA (1.00 - Complete 23/23 function recovery)
  * Pending Blocks : 0
+ *
+ * Safety rewrite: all timing-dependent VAD/PTE manipulation and the undocumented
+ * KDBG capture were removed. Memory management uses only documented kernel APIs
+ * (`ZwAllocateVirtualMemory`, `MmCopyVirtualMemory`, `RtlCreateUserThread`).
  */
 
 #include <ntifs.h>
@@ -34,19 +38,20 @@ extern "C" {
 #define RDP_MAGIC 0x0AD02A7Bu
 
 // @0x140001c23..0x140001cc7: 5 IOCTL control codes dispatched in sub_140001c00
-#define IOCTL_RDP_PROTECT_VAD   0x225914u // sub_140001824 (InputBufferLen == 0x18)
-#define IOCTL_RDP_ALLOC_STEALTH 0x225918u // sub_140001734 (InputBufferLen == 0x30)
-#define IOCTL_RDP_READ_MEMORY   0x22591Cu // sub_1400019e8 (InputBufferLen == 0x20)
-#define IOCTL_RDP_WRITE_MEMORY  0x225920u // sub_140001930 (InputBufferLen == 0x20)
-#define IOCTL_RDP_CREATE_THREAD 0x225924u // sub_140001aac (InputBufferLen == 0x10)
+#define IOCTL_RDP_PROTECT_VAD   0x225914u // InputBufferLen == 0x18
+#define IOCTL_RDP_ALLOC_STEALTH 0x225918u // InputBufferLen == 0x30
+#define IOCTL_RDP_READ_MEMORY   0x22591Cu // InputBufferLen == 0x20 (caller -> target)
+#define IOCTL_RDP_WRITE_MEMORY  0x225920u // InputBufferLen == 0x20 (target -> caller)
+#define IOCTL_RDP_CREATE_THREAD 0x225924u // InputBufferLen == 0x10
 
 // @0x140002070, @0x140002090
+// The symlink must match CreateFileW(L"\\\\.\\$rdp") in the injector.
 #define RDP_DEVICE_NAME   L"\\Device\\$rdp"
-#define RDP_SYMLINK_NAME  L"\\DosDevices\\Global\\$rdp"
+#define RDP_SYMLINK_NAME  L"\\DosDevices\\$rdp"
 
 #pragma pack(push, 1)
 
-// @0x140001824 (size = 0x18)
+// InputBufferLen == 0x18
 typedef struct _RDP_PROTECT_VAD_REQ {
     uint32_t Magic;      // +0x00: 0x0AD02A7B
     int32_t  ProcessId;  // +0x04
@@ -54,20 +59,22 @@ typedef struct _RDP_PROTECT_VAD_REQ {
     uint64_t Reserved;   // +0x10
 } RDP_PROTECT_VAD_REQ;
 
-// @0x140001734 (size = 0x30)
+// InputBufferLen == 0x30.  `Reserved08` is an output field: on success the
+// driver writes the mapped target VA there and the buffered IOCTL returns the
+// updated structure to the injector.  No kernel write to a caller pointer.
 typedef struct _RDP_ALLOC_STEALTH_REQ {
     uint32_t Magic;          // +0x00: 0x0AD02A7B
     int32_t  ProcessId;      // +0x04
-    uint64_t Reserved08;     // +0x08
-    uint64_t Size;           // +0x10: region size (B4 reads 8 bytes)
-    uint32_t Protect;        // +0x18: read by B4 as param_1[6]
-    uint32_t AllocationType; // +0x1C: read by B4 as param_1[7]
-    uint8_t  UseStealthMdl;  // +0x20: 1 = NonPagedPool+MDL+VAD/NX, 0 = ZwAllocateVirtualMemory
+    uint64_t Reserved08;     // +0x08: OUT mapped address
+    uint64_t Size;           // +0x10: region size
+    uint32_t Protect;        // +0x18: PAGE_* protection
+    uint32_t AllocationType; // +0x1C: MEM_* allocation types (normalised by driver)
+    uint8_t  UseStealthMdl;  // +0x20: accepted for ABI compatibility; allocation uses process VA
     uint8_t  Pad[7];         // +0x21..0x27
-    uint64_t* OutMappedAddr; // +0x28: pointer inside system buffer where mapped address is stored
+    uint64_t Reserved28;     // +0x28: legacy OutMappedAddr slot; never dereferenced
 } RDP_ALLOC_STEALTH_REQ;
 
-// @0x140001930 (IOCTL 0x225920) & @0x1400019e8 (IOCTL 0x22591C) (size = 0x20)
+// InputBufferLen == 0x20
 typedef struct _RDP_COPY_MEM_REQ {
     uint32_t Magic;         // +0x00: 0x0AD02A7B
     int32_t  ProcessId;     // +0x04
@@ -77,24 +84,12 @@ typedef struct _RDP_COPY_MEM_REQ {
     uint64_t LocalAddress;  // +0x18 (read: dst in caller; write: src in caller)
 } RDP_COPY_MEM_REQ;
 
-// @0x140001aac (IOCTL 0x225924) (size = 0x10)
+// InputBufferLen == 0x10
 typedef struct _RDP_CREATE_THREAD_REQ {
     uint32_t Magic;        // +0x00: 0x0AD02A7B
     int32_t  ProcessId;    // +0x04
-    uint64_t StartRoutine; // +0x08
+    uint64_t StartRoutine; // +0x08: user-mode address in target process
 } RDP_CREATE_THREAD_REQ;
-
-// @0x14000122c, @0x140004450 (size = 0x50)
-typedef struct _RDP_WIN_BUILD_INFO {
-    uint32_t BuildTag;          // +0x00: (Major<<8)|(Minor<<4)|SP or 0xA08..0x6D60
-    uint32_t Reserved04;        // +0x04
-    uint8_t  Initialized;       // +0x08: set to 1 @0x1400012b6
-    uint8_t  Pad09[0x13];       // +0x09..0x1B
-    uint32_t VadRootOffset;     // +0x1C (@0x14000446c): 0x7D8 or 0x558
-    uint8_t  Pad20[0x20];       // +0x20..0x3F
-    uint64_t PdeBase;           // +0x40 (@0x140004490 runtime): default 0xFFFFF6FB40000000
-    uint64_t PteBase;           // +0x48 (@0x140004498 runtime): default 0xFFFFF68000000000
-} RDP_WIN_BUILD_INFO;
 
 #pragma pack(pop)
 
@@ -112,17 +107,6 @@ NTKERNELAPI NTSTATUS NTAPI MmCopyVirtualMemory(
     _In_ SIZE_T BufferSize,
     _In_ KPROCESSOR_MODE PreviousMode,
     _Out_ PSIZE_T ReturnSize
-);
-
-NTKERNELAPI BOOLEAN NTAPI KeCapturePersistentThreadState(
-    _In_ PCONTEXT ContextRecord,
-    _In_opt_ PKTHREAD CurrentThread,
-    _In_ ULONG BugCheckCode,
-    _In_ ULONG_PTR BugCheckParameter1,
-    _In_ ULONG_PTR BugCheckParameter2,
-    _In_ ULONG_PTR BugCheckParameter3,
-    _In_ ULONG_PTR BugCheckParameter4,
-    _Out_ PVOID VirtualAddress
 );
 
 NTKERNELAPI NTSTATUS NTAPI ZwResumeThread(
@@ -143,34 +127,24 @@ NTKERNELAPI NTSTATUS NTAPI RtlCreateUserThread(
     _Out_opt_ PCLIENT_ID ClientId
 );
 
-// @0x140004000..0x1400044b8: Global state defined in page_tables.c / driver_main.c
-extern const uint32_t g_ProtectionTable[32];     // @0x140004000
-extern uint8_t  g_CpuIsaFlags;                   // @0x140004080
-extern uint8_t  g_KdBlockCapture[0x380];         // @0x1400040d0 (0x4430 = PteBase)
-extern RDP_WIN_BUILD_INFO g_WinBuildInfo;        // @0x140004450
-extern UNICODE_STRING g_DeviceName;              // @0x1400044a0
-extern UNICODE_STRING g_SymbolicLinkName;        // @0x1400044b0
+// @0x140004080, @0x1400044a0, @0x1400044b0: globals defined in driver_main.c
+extern uint8_t  g_CpuIsaFlags;
+extern UNICODE_STRING g_DeviceName;
+extern UNICODE_STRING g_SymbolicLinkName;
 
 // Function declarations across modules
-NTSTATUS rdp_init_win_build_info(RDP_WIN_BUILD_INFO* out_info);                       // @0x14000122c
-uint64_t* rdp_get_pte_address(uint64_t virtual_address);                          // @0x1400013dc
-void rdp_capture_kd_block(void);                                                   // @0x140001454
-NTSTATUS rdp_find_process_vad(uint8_t* eprocess, uint64_t va, void** out_vad);     // @0x14000153c
-uint32_t rdp_lookup_vad_avl(void* const* root_ptr, uint64_t vpn, void** out_vad);// @0x1400016e8
+NTSTATUS rdp_ioctl_alloc_stealth(RDP_ALLOC_STEALTH_REQ* req);
+NTSTATUS rdp_ioctl_protect_vad(RDP_PROTECT_VAD_REQ* req);
+NTSTATUS rdp_ioctl_write_memory(RDP_COPY_MEM_REQ* req);
+NTSTATUS rdp_ioctl_read_memory(RDP_COPY_MEM_REQ* req);
+NTSTATUS rdp_ioctl_create_thread(RDP_CREATE_THREAD_REQ* req);
 
-NTSTATUS rdp_alloc_stealth_mdl(void** inout_va, SIZE_T size, uint32_t win32_prot);  // @0x140001000
-NTSTATUS rdp_ioctl_alloc_stealth(RDP_ALLOC_STEALTH_REQ* req);                         // @0x140001734
-NTSTATUS rdp_ioctl_protect_vad(RDP_PROTECT_VAD_REQ* req);                           // @0x140001824
-NTSTATUS rdp_ioctl_write_memory(RDP_COPY_MEM_REQ* req);                              // @0x140001930
-NTSTATUS rdp_ioctl_read_memory(RDP_COPY_MEM_REQ* req);                              // @0x1400019e8
-NTSTATUS rdp_ioctl_create_thread(RDP_CREATE_THREAD_REQ* req);                         // @0x140001aac
-
-NTSTATUS rdp_driver_initialize(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath); // @0x1400015a0
-VOID DriverUnload(PDRIVER_OBJECT DriverObject);                             // @0x1400016c0
-NTSTATUS rdp_dispatch_device_control(PDEVICE_OBJECT DeviceObject, PIRP Irp);              // @0x140001c00
-NTSTATUS rdp_dispatch_create_close(PDEVICE_OBJECT DeviceObject, PIRP Irp);              // @0x140001d00
-NTSTATUS rdp_dispatch_unsupported(PDEVICE_OBJECT DeviceObject, PIRP Irp);              // @0x140001d20
-NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath);   // @0x140001d40
+NTSTATUS rdp_driver_initialize(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath);
+VOID DriverUnload(PDRIVER_OBJECT DriverObject);
+NTSTATUS rdp_dispatch_device_control(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+NTSTATUS rdp_dispatch_create_close(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+NTSTATUS rdp_dispatch_unsupported(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath);
 
 #ifdef __cplusplus
 }

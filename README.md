@@ -34,9 +34,9 @@
 Clean, self-contained open-source distribution of the statically reconstructed **Potassium v1.8.0** source. Every component builds from source in this tree; native dependencies are vendored under `third_party/`. No original binary, unpacked payload or prebuilt library is included.
 
 > [!WARNING]
-> **Kernel driver: BSOD risk.** `src/driver/` is a static reconstruction and has not been runtime-tested. Loading it can crash or corrupt the operating system. Review and harden the source first, test only in a disposable VM with snapshots, and never load it on a production machine.
+> **Kernel driver: BSOD risk.** `src/driver/` runs in kernel mode and its loader uses the Intel `iqvw64e.sys` BYOVD path. The reconstructed driver has been runtime-tested on Windows 11 build 26200 (manual mapping plus all five IOCTLs), but kernel code can still crash or corrupt the system depending on OS build, mitigations and configuration. Test only in a disposable VM with snapshots, and never load it on a production machine.
 
-Runtime validation of the reconstructed tree is 0%: analysis and compilation only.
+Runtime validation currently covers the injector's driver mapping and driver IOCTL paths; the frontend, Tauri host, decompiler and executor are analysis/compilation only.
 
 ## Structure
 

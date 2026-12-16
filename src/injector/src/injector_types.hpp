@@ -24,9 +24,9 @@
 extern const uint8_t g_EmbeddedIntelDriver[];
 extern const size_t g_EmbeddedIntelDriverSize;
 
-// Embedded custom `\Device\$rdp` driver (10,240 B, SHA-256: e10d8f82...)
-// Rebuilt from src/driver — see tools/regen_embedded_potassium.py.
-extern uint8_t g_EmbeddedPotassiumDriver[10240];
+// Embedded custom `\Device\$rdp` driver (8,192 B, SHA-256: bafc9b3e...)
+// Rebuilt from src/driver - see tools/regen_embedded_potassium.py.
+extern uint8_t g_EmbeddedPotassiumDriver[8192];
 
 // @0x1400520f8: Global `DriverClient*` allocated in `main` (`0x140005a49`)
 struct DriverClient {
@@ -66,7 +66,7 @@ bool    clear_wdfilter_driver_list();                                           
 uint64_t find_pattern_at_kernel(uint64_t address, uint64_t length, const uint8_t* pattern, const char* mask); // @0x140010050 (FindPatternAtKernel)
 uint64_t find_section_at_kernel(const char* section_name, uint64_t module_base, uint32_t* size);              // @0x1400105e0 (FindSectionAtKernel)
 void    intel_byovd_unload_and_wipe();                                             // @0x14000c460 (Unload & secure-delete iqvw64e.sys)
-uint64_t kdmapper_map_driver(const uint8_t* raw_pe, size_t zero1, size_t zero2, bool free_mode, bool destroy_header, uint64_t reserved6, uint64_t reserved7, uint64_t reserved8, uint32_t* out_status); // @0x140014620 (MapDriver)
+uint64_t kdmapper_map_driver(const uint8_t* raw_pe, size_t raw_size, size_t zero2, bool free_mode, bool destroy_header, uint64_t reserved6, uint64_t reserved7, uint64_t reserved8, uint32_t* out_status); // @0x140014620 (MapDriver)
 uint64_t get_kernel_module_address(const std::string& module_name);              // @0x140019510 (GetKernelModuleAddress)
 
 // Manual mapper + PoolParty + Shellcode loader (`src/injector/src/manual_mapper.cpp`, `pe_loader_stub.cpp`)

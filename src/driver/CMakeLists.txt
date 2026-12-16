@@ -67,7 +67,6 @@ add_executable(potassium_driver
     src/driver_main.c
     src/ioctl_dispatch.c
     src/memory_ops.c
-    src/page_tables.c
     src/thread_ops.c
 )
 

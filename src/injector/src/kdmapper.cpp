@@ -27,6 +27,7 @@ uint64_t g_NtOsKrnlBase = 0;
 // @0x140054ea0..@0x140054ef0: Lazy-cached kernel symbol addresses
 static uint64_t g_NtAddAtomAddr = 0;           // @0x140054ed8
 static uint64_t g_ExAllocatePoolWithTag = 0;   // @0x140054f28
+static uint64_t g_ExAllocatePool2 = 0;         // Win10 2004+ executable pool allocator
 static uint64_t g_ExFreePoolAddr = 0;          // @0x140054ed0
 static std::wstring g_CachedServiceName;       // @0x140054ef0 (generated once by sub_140009910)
 
@@ -240,23 +241,31 @@ bool intel_write_readonly_memory(uint64_t dst, void* src, uint64_t size) {
         return false;
     }
 
-    // Case 0x19: MapIoSpace(phys_out, size) -> mapped_va
+    // Case 0x19: MmMapIoSpace(phys_out, size, MmNonCached) -> mapped_va.
+    // iqvw64e layout (disassembly @0x1158e -> @0x12ac0 / @0x115b5 -> @0x121c0):
+    //   +0x10 dword status (out: 0 on success, 0xC86A8004 on failure)
+    //   +0x18 qword mapped VA (out)
+    //   +0x20 qword physical address (in)
+    //   +0x28 dword length (in)
 #pragma pack(push, 1)
     struct {
         uint64_t case_number;                  // +0x00: 0x19 (@0x14000cc38) / 0x1A (@0x14000cdcd)
         uint64_t reserved;                     // +0x08
-        uint64_t mapped_va;                    // +0x10 (@0x14000cc7a)
-        uint64_t phys_or_va;                   // +0x18 (@0x14000cc40 / @0x14000cdd5)
-        uint64_t length;                       // +0x20 (@0x14000cc30)
-        uint64_t reserved28;                   // +0x28
+        uint32_t status;                       // +0x10 (@0x14000cc7a)
+        uint32_t reserved14;                   // +0x14
+        uint64_t mapped_va;                    // +0x18 (@0x14000cc40 / @0x14000cdd5)
+        uint64_t physical_address;             // +0x20 (@0x14000cc30)
+        uint32_t length;                       // +0x28
+        uint32_t reserved2c;                   // +0x2c
     } map_req{};
 #pragma pack(pop)
     map_req.case_number = 0x19ULL;
-    map_req.phys_or_va = phys_req.phys_out;
-    map_req.length = size;
+    map_req.physical_address = phys_req.phys_out;
+    map_req.length = static_cast<uint32_t>(size);
 
     uint64_t mapped = 0;
-    if (DeviceIoControl(g_IntelDeviceHandle, 0x80862007u, &map_req, 0x30u, nullptr, 0, &dummy, nullptr)) { // @0x14000cc74
+    if (DeviceIoControl(g_IntelDeviceHandle, 0x80862007u, &map_req, 0x30u, nullptr, 0, &dummy, nullptr) && // @0x14000cc74
+        map_req.status == 0 && map_req.mapped_va != 0) {
         mapped = map_req.mapped_va;
     }
     if (!mapped) {
@@ -266,10 +275,11 @@ bool intel_write_readonly_memory(uint64_t dst, void* src, uint64_t size) {
 
     const bool ok = intel_nal_copy_memory(reinterpret_cast<void*>(mapped), src, size); // @0x14000cdb1
 
-    // Case 0x1A: UnmapIoSpace(mapped, size)
+    // Case 0x1A: MmUnmapIoSpace(mapped, size)
     map_req.case_number = 0x1AULL;
-    map_req.phys_or_va = mapped;
-    map_req.mapped_va = 0;
+    map_req.status = 0;
+    map_req.physical_address = 0;
+    map_req.length = static_cast<uint32_t>(size);
     DeviceIoControl(g_IntelDeviceHandle, 0x80862007u, &map_req, 0x30u, nullptr, 0, &dummy, nullptr); // @0x14000ce09
     return ok;
 }
@@ -402,7 +412,14 @@ static bool call_kernel_function_via_nt_add_atom(Ret* out_ret, uint64_t kernel_f
         Ret r = user_nt_add_atom(args...);     // @0x14001395f
         if (out_ret) *out_ret = r;
     }
-    intel_write_readonly_memory(g_NtAddAtomAddr, orig_bytes, sizeof(orig_bytes)); // @0x14001396d
+    // Always restore the patched prologue.  If the restore fails the system
+    // would keep executing the trampoline for every later NtAddAtom caller.
+    const bool restored = intel_write_readonly_memory(g_NtAddAtomAddr, orig_bytes, sizeof(orig_bytes)); // @0x14001396d
+    if (!restored) {
+        // Best-effort second attempt before reporting failure.
+        (void)intel_write_readonly_memory(g_NtAddAtomAddr, orig_bytes, sizeof(orig_bytes));
+        return false;
+    }
     return true;
 }
 
@@ -419,6 +436,28 @@ uint64_t kernel_ex_allocate_pool_with_tag(int pool_type, size_t size, uint32_t t
     uint64_t addr = 0;
     call_kernel_function_via_nt_add_atom(&addr, g_ExAllocatePoolWithTag, pool_type, size, tag);
     return addr;
+}
+
+// Allocates executable non-paged pool for the mapped image.  On Windows 10
+// 2004+ ExAllocatePool2(POOL_FLAG_NON_PAGED_EXECUTE) is preferred; the legacy
+// ExAllocatePoolWithTag(NonPagedPool) path is the fallback for older kernels.
+static uint64_t kernel_ex_allocate_executable_pool(size_t size, uint32_t tag) {
+    if (!size) return 0;
+    if (!g_ExAllocatePool2) {
+        g_ExAllocatePool2 = get_kernel_module_export(g_NtOsKrnlBase, "ExAllocatePool2");
+    }
+    if (g_ExAllocatePool2) {
+        uint64_t addr = 0;
+        // POOL_FLAG_NON_PAGED_EXECUTE == 0x80
+        if (call_kernel_function_via_nt_add_atom(&addr, g_ExAllocatePool2,
+                                                 static_cast<uint64_t>(0x80),
+                                                 static_cast<uint64_t>(size),
+                                                 static_cast<uint64_t>(tag)) &&
+            addr != 0) {
+            return addr;
+        }
+    }
+    return kernel_ex_allocate_pool_with_tag(0 /*NonPagedPool*/, size, tag);
 }
 
 // @0x14000d330..0x14000d537: `ExFreePool` wrapper via `sub_140013800`
@@ -1435,53 +1474,127 @@ int32_t intel_byovd_load_session() {
     return 0;
 }
 
+// Bounds helpers for the manually mapped PE image.  Every offset read from the
+// untrusted/embedded image must satisfy offset <= image_size - length.
+static bool image_range_ok(const uint8_t* image, size_t image_size, uint64_t offset, uint64_t length) {
+    return image != nullptr && offset <= image_size && length <= image_size - offset;
+}
+
+static bool image_cstring_ok(const uint8_t* image, size_t image_size, uint64_t offset) {
+    if (!image || offset >= image_size) return false;
+    return std::memchr(image + offset, 0, image_size - static_cast<size_t>(offset)) != nullptr;
+}
+
 // @0x140014300..0x140014549: Fixes `/GS` security cookie (`0x2B992DDFA232`) inside mapped kernel driver
-static bool fix_mapped_security_cookie(uint8_t* local_img, uint64_t remote_base) {
+static bool fix_mapped_security_cookie(uint8_t* local_img, size_t image_size, uint64_t remote_base) {
+    if (!image_range_ok(local_img, image_size, 0, sizeof(IMAGE_DOS_HEADER))) return false;
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(local_img);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_lfanew < 0 || !image_range_ok(local_img, image_size,
+                                              static_cast<uint64_t>(dos->e_lfanew),
+                                              sizeof(IMAGE_NT_HEADERS64))) {
+        return false;
+    }
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(local_img + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
     const auto& lc_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG]; // +0xD8 @0x14001433c
     if (!lc_dir.VirtualAddress) return true;
+    if (!image_range_ok(local_img, image_size, lc_dir.VirtualAddress,
+                        sizeof(IMAGE_LOAD_CONFIG_DIRECTORY64))) {
+        return false;
+    }
     auto* lc = reinterpret_cast<IMAGE_LOAD_CONFIG_DIRECTORY64*>(local_img + lc_dir.VirtualAddress);
     if (!lc->SecurityCookie) return true;
-    uint64_t* cookie_ptr = reinterpret_cast<uint64_t*>(local_img + (lc->SecurityCookie - remote_base)); // @0x140014359
+
+    const uint64_t cookie_value = lc->SecurityCookie;
+    const uint64_t preferred_base = nt->OptionalHeader.ImageBase;
+    uint64_t cookie_rva = 0;
+    if (cookie_value >= remote_base && cookie_value - remote_base < image_size) {
+        cookie_rva = cookie_value - remote_base;
+    } else if (cookie_value >= preferred_base && cookie_value - preferred_base < image_size) {
+        cookie_rva = cookie_value - preferred_base;
+    } else {
+        return false;
+    }
+    if (!image_range_ok(local_img, image_size, cookie_rva, sizeof(uint64_t))) return false;
+
+    uint64_t* cookie_ptr = reinterpret_cast<uint64_t*>(local_img + cookie_rva);
     if (*cookie_ptr != 0x2B992DDFA232ULL) {    // @0x14001435c
         MessageBoxA(nullptr, "StackCookie already fixed!? this shouldn't happen!", "Driver", MB_ICONERROR); // @0x1400144fa
         return false;
     }
-    uint64_t new_cookie = (static_cast<uint64_t>(GetCurrentProcessId()) ^ GetCurrentThreadId() ^ 0x2B992DDFA232ULL); // @0x14001451b..0x14001452a
+    uint64_t new_cookie = (static_cast<uint64_t>(GetCurrentProcessId()) ^ GetCurrentThreadId() ^ 0x2B992DDFA232ULL); // @0x14001451b..@0x14001452a
     if (new_cookie == 0x2B992DDFA232ULL) new_cookie = 0x2B992DDFA233ULL; // @0x14001452d
     *cookie_ptr = new_cookie;
     return true;
 }
 
 // @0x140014550..0x14001461e: Resolves imports in local mapped image against kernel modules
-static bool resolve_mapped_driver_imports(uint8_t* local_img) {
+static bool resolve_mapped_driver_imports(uint8_t* local_img, size_t image_size) {
+    if (!image_range_ok(local_img, image_size, 0, sizeof(IMAGE_DOS_HEADER))) return false;
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(local_img);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_lfanew < 0 || !image_range_ok(local_img, image_size,
+                                              static_cast<uint64_t>(dos->e_lfanew),
+                                              sizeof(IMAGE_NT_HEADERS64))) {
+        return false;
+    }
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(local_img + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
     const auto& imp_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!imp_dir.VirtualAddress) return true;
+    if (!image_range_ok(local_img, image_size, imp_dir.VirtualAddress,
+                        sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
+        return false;
+    }
 
-    auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(local_img + imp_dir.VirtualAddress);
-    while (imp->Name) {
+    uint64_t imp_off = imp_dir.VirtualAddress;
+    while (image_range_ok(local_img, image_size, imp_off, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
+        auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(local_img + imp_off);
+        if (imp->Name == 0 && imp->FirstThunk == 0) break;
+        if (!image_cstring_ok(local_img, image_size, imp->Name)) return false;
         const char* mod_name = reinterpret_cast<const char*>(local_img + imp->Name);
-        uint64_t kbase = get_kernel_module_address(mod_name); // @0x140014583
+        const uint64_t kbase = get_kernel_module_address(mod_name); // @0x140014583
         if (!kbase) return false;
-        auto* oft = reinterpret_cast<uint64_t*>(local_img + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
-        auto* ft = reinterpret_cast<uint64_t*>(local_img + imp->FirstThunk);
-        while (*oft) {
-            auto* ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(local_img + *oft);
-            uint64_t fn = get_kernel_module_export(kbase, ibn->Name); // @0x1400145a6
+
+        const uint64_t thunk_rva = imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk;
+        const uint64_t iat_rva = imp->FirstThunk;
+        if (!image_range_ok(local_img, image_size, thunk_rva, sizeof(uint64_t)) ||
+            !image_range_ok(local_img, image_size, iat_rva, sizeof(uint64_t))) {
+            return false;
+        }
+        auto* oft = reinterpret_cast<uint64_t*>(local_img + thunk_rva);
+        auto* ft = reinterpret_cast<uint64_t*>(local_img + iat_rva);
+        bool thunk_terminated = false;
+        while (image_range_ok(local_img, image_size,
+                              static_cast<uint64_t>(reinterpret_cast<uint8_t*>(oft) - local_img),
+                              sizeof(uint64_t)) &&
+               image_range_ok(local_img, image_size,
+                              static_cast<uint64_t>(reinterpret_cast<uint8_t*>(ft) - local_img),
+                              sizeof(uint64_t))) {
+            const uint64_t thunk = *oft;
+            if (thunk == 0) {
+                thunk_terminated = true;
+                break;
+            }
+            if ((thunk & IMAGE_ORDINAL_FLAG64) != 0) return false;
+            if (!image_range_ok(local_img, image_size, thunk, sizeof(IMAGE_IMPORT_BY_NAME))) {
+                return false;
+            }
+            auto* ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(local_img + thunk);
+            const uint64_t name_rva = thunk + offsetof(IMAGE_IMPORT_BY_NAME, Name);
+            if (!image_cstring_ok(local_img, image_size, name_rva)) return false;
+            uint64_t fn = get_kernel_module_export(kbase, reinterpret_cast<const char*>(ibn->Name)); // @0x1400145a6
             if (!fn && kbase != g_NtOsKrnlBase) {
-                fn = get_kernel_module_export(g_NtOsKrnlBase, ibn->Name); // @0x1400145c5 fallback to ntoskrnl.exe
+                fn = get_kernel_module_export(g_NtOsKrnlBase, reinterpret_cast<const char*>(ibn->Name)); // @0x1400145c5 fallback to ntoskrnl.exe
             }
             if (!fn) return false;
             *ft = fn;
             ++oft;
             ++ft;
         }
-        ++imp;
+        if (!thunk_terminated) return false;
+        imp_off += sizeof(IMAGE_IMPORT_DESCRIPTOR);
     }
     return true;
 }
@@ -1491,7 +1604,7 @@ static bool resolve_mapped_driver_imports(uint8_t* local_img) {
 // [rsp+0x20]=destroy_header, [rsp+0x28..0x38]=reserved, [rsp+0x40]=out_status.
 uint64_t kdmapper_map_driver(
     const uint8_t* raw_pe,
-    size_t /*zero1*/,
+    size_t raw_size,
     size_t /*zero2*/,
     bool free_mode,
     bool destroy_header,
@@ -1500,100 +1613,148 @@ uint64_t kdmapper_map_driver(
     uint64_t /*reserved8*/,
     uint32_t* out_status
 ) {
+    if (out_status) *out_status = 0;
+    if (!raw_pe || raw_size < sizeof(IMAGE_DOS_HEADER)) {
+        MessageBoxA(nullptr, "Invalid format of PE image", "Driver", MB_ICONERROR); // @0x1400147e6
+        return 0;
+    }
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(raw_pe);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) { // @0x140014664
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+        static_cast<uint64_t>(dos->e_lfanew) > raw_size ||
+        sizeof(IMAGE_NT_HEADERS64) > raw_size - static_cast<uint64_t>(dos->e_lfanew)) { // @0x140014664
         MessageBoxA(nullptr, "Invalid format of PE image", "Driver", MB_ICONERROR); // @0x1400147e6
         return 0;
     }
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(raw_pe + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) { // 0x20B @0x1400147f2
         MessageBoxA(nullptr, "Invalid format of PE image", "Driver", MB_ICONERROR);
         return 0;
     }
-    if (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) { // 0x20B @0x1400147f2
-        MessageBoxA(nullptr, "Image is not 64 bit", "Driver", MB_ICONERROR); // @0x1400147e6
+
+    const uint64_t section_table_end =
+        static_cast<uint64_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) +
+        static_cast<uint64_t>(nt->FileHeader.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
+    if (section_table_end > raw_size) {
+        MessageBoxA(nullptr, "Invalid section table in PE image", "Driver", MB_ICONERROR);
         return 0;
     }
 
     const uint32_t img_size = nt->OptionalHeader.SizeOfImage;          // @0x140014935
-    uint8_t* local_img = static_cast<uint8_t*>(VirtualAlloc(nullptr, img_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)); // @0x140014948
+    const uint32_t hdr_size = nt->OptionalHeader.SizeOfHeaders;
+    if (img_size == 0 || hdr_size == 0 || hdr_size > img_size || hdr_size > raw_size ||
+        nt->OptionalHeader.AddressOfEntryPoint == 0 ||
+        nt->OptionalHeader.AddressOfEntryPoint >= img_size) {
+        MessageBoxA(nullptr, "Invalid PE image dimensions", "Driver", MB_ICONERROR);
+        return 0;
+    }
+
+    uint8_t* local_img = static_cast<uint8_t*>(VirtualAlloc(
+        nullptr, img_size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)); // @0x140014948
     if (!local_img) return 0;
 
-    // @0x140014966..0x140014980: Optionally trim PE header size when discarding headers (`alloc_size = img_size - SizeOfHeaders`)
-    const uint32_t hdr_size = nt->OptionalHeader.SizeOfHeaders;
-    const uint32_t alloc_size = img_size - (destroy_header ? hdr_size : 0); // @0x140014969 reads arg5
-    const uint64_t k_pool = kernel_ex_allocate_pool_with_tag(0 /*NonPagedPool*/, alloc_size, 0); // @0x140014980
-    if (!k_pool) {
-        MessageBoxA(nullptr, "Failed to allocate remote image in kernel", "Driver", MB_ICONERROR); // @0x140014b49
+    uint64_t k_pool = 0;
+    auto cleanup_fail = [&](const char* message) -> uint64_t {
+        if (message && message[0]) {
+            MessageBoxA(nullptr, message, "Driver", MB_ICONERROR);
+        }
+        if (k_pool) {
+            (void)kernel_ex_free_pool(k_pool);
+            k_pool = 0;
+        }
         VirtualFree(local_img, 0, MEM_RELEASE);
+        if (out_status) *out_status = 0;
         return 0;
+    };
+
+    // @0x140014966..0x140014980: always allocate and copy the full image.  The
+    // old destroy_header path allocated `img_size - SizeOfHeaders` and then copied
+    // `img_size` bytes into it, overwriting the adjacent non-paged pool header.
+    // With destroy_header requested we zero the header region in the local copy
+    // after all PE-driven fixups, so the remote pool layout stays at ImageBase.
+    k_pool = kernel_ex_allocate_executable_pool(img_size, 0x706D4B50u /* PKMp */);
+    if (!k_pool) {
+        return cleanup_fail("Failed to allocate executable remote image in kernel"); // @0x140014b49
     }
 
     // @0x140014b67..0x140014bc1: Copy headers and sections (`IMAGE_FIRST_SECTION`)
     std::memcpy(local_img, raw_pe, hdr_size);
     const auto* sec = IMAGE_FIRST_SECTION(nt);
     for (uint16_t i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
-        if ((sec->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0) { // @0x140014b97
-            std::memcpy(local_img + sec->VirtualAddress, raw_pe + sec->PointerToRawData, sec->SizeOfRawData);
+        if ((sec->Characteristics & IMAGE_SCN_CNT_UNINITIALIZED_DATA) == 0 && sec->SizeOfRawData != 0) { // @0x140014b97
+            const uint64_t src_off = sec->PointerToRawData;
+            const uint64_t raw_len = sec->SizeOfRawData;
+            const uint64_t dst_off = sec->VirtualAddress;
+            if (dst_off > img_size || raw_len > img_size - dst_off ||
+                src_off > raw_size || raw_len > raw_size - src_off) {
+                return cleanup_fail("Invalid section bounds in PE image");
+            }
+            std::memcpy(local_img + dst_off, raw_pe + src_off, static_cast<size_t>(raw_len));
         }
     }
 
     // @0x140014be4..0x140014bef: Apply base relocations (`k_pool - ImageBase`)
     const int64_t reloc_delta = static_cast<int64_t>(k_pool) - static_cast<int64_t>(nt->OptionalHeader.ImageBase);
-    if (reloc_delta != 0 && nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC].Size != 0) {
-        const auto& rd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
-        uint8_t* cur = local_img + rd.VirtualAddress;
-        uint8_t* end = cur + rd.Size;
-        while (cur < end) {
-            auto* blk = reinterpret_cast<IMAGE_BASE_RELOCATION*>(cur);
-            if (!blk->SizeOfBlock) break;
+    const auto& rd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    if (reloc_delta != 0 && rd.Size != 0) {
+        if (rd.VirtualAddress > img_size || rd.Size > img_size - rd.VirtualAddress) {
+            return cleanup_fail("Invalid relocation directory in PE image");
+        }
+        uint64_t cursor = rd.VirtualAddress;
+        const uint64_t end = cursor + rd.Size;
+        while (cursor + sizeof(IMAGE_BASE_RELOCATION) <= end) {
+            const auto* blk = reinterpret_cast<const IMAGE_BASE_RELOCATION*>(local_img + cursor);
+            if (blk->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION) ||
+                blk->SizeOfBlock > end - cursor) {
+                return cleanup_fail("Invalid relocation block in PE image");
+            }
             const uint32_t cnt = (blk->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(uint16_t);
-            const auto* ent = reinterpret_cast<const uint16_t*>(cur + sizeof(IMAGE_BASE_RELOCATION));
+            const auto* ent = reinterpret_cast<const uint16_t*>(
+                local_img + cursor + sizeof(IMAGE_BASE_RELOCATION));
             for (uint32_t i = 0; i < cnt; ++i) {
                 if ((ent[i] >> 12) == IMAGE_REL_BASED_DIR64) {
-                    *reinterpret_cast<int64_t*>(local_img + blk->VirtualAddress + (ent[i] & 0xFFFu)) += reloc_delta;
+                    const uint64_t target = static_cast<uint64_t>(blk->VirtualAddress) +
+                                            (ent[i] & 0xFFFu);
+                    if (target > img_size || sizeof(int64_t) > img_size - target) {
+                        return cleanup_fail("Invalid relocation target in PE image");
+                    }
+                    *reinterpret_cast<int64_t*>(local_img + target) += reloc_delta;
                 }
             }
-            cur += blk->SizeOfBlock;
+            cursor += blk->SizeOfBlock;
         }
     }
 
     // @0x140014bfa..0x140014d4a
-    if (!fix_mapped_security_cookie(local_img, k_pool)) { // original: sub_140014300
-        MessageBoxA(nullptr, "Failed to fix cookie", "Driver", MB_ICONERROR);
-        VirtualFree(local_img, 0, MEM_RELEASE);
-        return 0;
+    if (!fix_mapped_security_cookie(local_img, img_size, k_pool)) { // original: sub_140014300
+        return cleanup_fail("Failed to fix cookie");
     }
-    if (!resolve_mapped_driver_imports(local_img)) { // original: sub_140014550
-        MessageBoxA(nullptr, "Failed to resolve imports", "Driver", MB_ICONERROR);
-        VirtualFree(local_img, 0, MEM_RELEASE);
-        return 0;
+    if (!resolve_mapped_driver_imports(local_img, img_size)) { // original: sub_140014550
+        return cleanup_fail("Failed to resolve imports");
     }
 
-    // @0x140014eaf: Copy mapped driver image to kernel pool
+    const uint64_t entry_rva = nt->OptionalHeader.AddressOfEntryPoint;
+    if (destroy_header) {
+        std::memset(local_img, 0, hdr_size);
+    }
+
+    // @0x140014eaf: Copy mapped driver image to kernel pool (exact allocation size).
     if (!intel_nal_copy_memory(reinterpret_cast<void*>(k_pool), local_img, img_size)) { // original: sub_14000cad0
-        MessageBoxA(nullptr, "Failed to write local image to remote image", "Driver", MB_ICONERROR);
-        VirtualFree(local_img, 0, MEM_RELEASE);
-        return 0;
+        return cleanup_fail("Failed to write local image to remote image");
     }
 
     // @0x1400151f2: Call DriverEntry (`k_pool + AddressOfEntryPoint`) via NtAddAtom hijack (`sub_140015690`)
-    const uint64_t entry_va = k_pool + nt->OptionalHeader.AddressOfEntryPoint;
+    const uint64_t entry_va = k_pool + entry_rva;
     NTSTATUS drv_status = 0;
     if (!call_kernel_function_via_nt_add_atom(&drv_status, entry_va, static_cast<uint64_t>(0), static_cast<uint64_t>(0))) { // original: sub_140013800
-        MessageBoxA(nullptr, "Callback returns false, failed!", "Driver", MB_ICONERROR);
-        VirtualFree(local_img, 0, MEM_RELEASE);
-        return 0;
+        return cleanup_fail("Callback returns false, failed!");
     }
 
     if (out_status) *out_status = static_cast<uint32_t>(drv_status); // @0x140015355
     if (drv_status != 0) {
         char err_txt[64];
         std::snprintf(err_txt, sizeof(err_txt), "DriverEntry failed! Status: 0x%08X", static_cast<unsigned>(drv_status)); // @0x1400154af
-        MessageBoxA(nullptr, err_txt, "Driver", MB_ICONERROR); // @0x14001551c
-        VirtualFree(local_img, 0, MEM_RELEASE);
-        kernel_ex_free_pool(k_pool);                 // @0x140015536
-        return 0;
+        return cleanup_fail(err_txt); // @0x14001551c
     }
 
     if (free_mode) {

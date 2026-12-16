@@ -7,6 +7,11 @@
  *                  thunks and the CRT memset are documented, not reimplemented)
  * Pending Blocks : 0 authored; 2 toolchain thunks + CRT memset resolved by the MSVC
  *                  linker/runtime (see analysis/06_decompiled/COVERAGE.md)
+ *
+ * Safety rewrite: no KDBG capture, no hard-coded build offsets, and no __try/__except
+ * (the manually mapped image has no registered .pdata).  When invoked by the manual
+ * mapper (DriverObject == NULL) the real initialization runs on a kernel system thread
+ * so the NtAddAtom bootstrap patch is restored immediately after DriverEntry returns.
  */
 
 #include "driver_types.h"
@@ -16,19 +21,6 @@
 uint8_t g_CpuIsaFlags = 0x02;
 UNICODE_STRING g_DeviceName = {0};
 UNICODE_STRING g_SymbolicLinkName = {0};
-
-// @0x140001e50..0x140001e55: `_guard_dispatch_icall_nop`
-// Exact bytes: FF E0 (`jmp rax`). This is a linker-generated CFG dispatch thunk,
-// not a C function: the guarded indirect call leaves its target in RAX. The
-// source-level equivalent is an indirect call through a /guard:cf-checked
-// function pointer; the MSVC linker emits this thunk automatically.
-// (No C body is defined here on purpose.)
-
-// @0x140001e70..0x140001e76: Control Flow Guard check thunk
-// Exact bytes: FF 25 D2 13 00 00 (`jmp qword ptr [rip+0x13D2]`), target
-// 0x140003248 `__guard_check_icall_fptr`. Also linker-generated; represent it
-// with the /guard:cf build option rather than a hand-written body.
-
 
 // @0x140001d70..0x140001e25: CRT `__isa_available_init` via CPUID / XGETBV
 int rdp_init_cpu_isa_flags(void) {
@@ -40,7 +32,7 @@ int rdp_init_cpu_isa_flags(void) {
     __cpuidex(info, 1, 0);            // @0x140001d89
     if ((info[2] & (1 << 20)) != 0) { // @0x140001d9a: SSE4.2
         flags = 8;                    // @0x140001da0
-        if ((info[2] & (1 << 27)) != 0 && (info[2] & (1 << 28)) != 0) { // OSXSAVE & AVX @0x140001da5..0x140001dab
+        if ((info[2] & (1 << 27)) != 0 && (info[2] & (1 << 28)) != 0) { // OSXSAVE & AVX @0x140001da5..@0x140001dab
             const uint64_t xcr0 = _xgetbv(0); // @0x140001db3
             if ((xcr0 & 6) == 6) {
                 flags = 0x0C;         // @0x140001dc4
@@ -53,7 +45,7 @@ int rdp_init_cpu_isa_flags(void) {
         if ((info[1] & (1 << 9)) != 0) { // @0x140001deb: ERMSB
             flags |= 2;               // @0x140001de2
         }
-        if ((info[1] & 0x20) != 0 && (flags & 4) != 0) { // @0x140001e01..0x140001e06: AVX2
+        if ((info[1] & 0x20) != 0 && (flags & 4) != 0) { // AVX2 @0x140001e01..@0x140001e06
             flags |= 0x10;            // @0x140001e0b
         }
     }
@@ -65,76 +57,99 @@ int rdp_init_cpu_isa_flags(void) {
 
 // @0x1400016c0..0x1400016e6: `DRIVER_OBJECT->DriverUnload`
 VOID DriverUnload(PDRIVER_OBJECT DriverObject) {
-    // @0x1400016c9..0x1400016d0: delete \DosDevices\Global\$rdp
-    IoDeleteSymbolicLink(&g_SymbolicLinkName);
-    // @0x1400016d6..0x1400016df: delete device object (tail call)
-    IoDeleteDevice(DriverObject->DeviceObject);
+    if (g_SymbolicLinkName.Buffer != NULL) {
+        IoDeleteSymbolicLink(&g_SymbolicLinkName);
+    }
+    if (DriverObject != NULL && DriverObject->DeviceObject != NULL) {
+        IoDeleteDevice(DriverObject->DeviceObject);
+    }
 }
 
 // @0x1400015a0..0x1400016b3: Initialization function passed to `IoCreateDriver`
 NTSTATUS rdp_driver_initialize(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {
     UNREFERENCED_PARAMETER(RegistryPath);
-    PDEVICE_OBJECT device_obj = NULL; // @0x1400015fa
+    PDEVICE_OBJECT device_obj = NULL;
 
-    // @0x1400015ad: capture KdDebuggerDataBlock to resolve runtime PteBase
-    rdp_capture_kd_block();
-
-    // @0x1400015b2..0x1400015be: resolve OS version, EPROCESS->VadRoot offset, PDE/PTE bases
-    NTSTATUS status = rdp_init_win_build_info(&g_WinBuildInfo);
-    if (status < 0) {
-        _mm_lfence();                 // @0x1400015c2
-        return status;
+    if (DriverObject == NULL) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    // @0x1400015ca..0x1400015ef
-    RtlInitUnicodeString(&g_DeviceName, RDP_DEVICE_NAME);       // @0x140002070
-    RtlInitUnicodeString(&g_SymbolicLinkName, RDP_SYMLINK_NAME);// @0x140002090
+    RtlInitUnicodeString(&g_DeviceName, RDP_DEVICE_NAME);
+    RtlInitUnicodeString(&g_SymbolicLinkName, RDP_SYMLINK_NAME);
 
-    // @0x1400015f5..0x140001623: FILE_DEVICE_UNKNOWN (0x22), Characteristics = 0x100 (FILE_DEVICE_SECURE_OPEN)
-    status = IoCreateDevice(
+    // FILE_DEVICE_UNKNOWN (0x22), FILE_DEVICE_SECURE_OPEN (0x100)
+    NTSTATUS status = IoCreateDevice(
         DriverObject,
         0,
         &g_DeviceName,
-        FILE_DEVICE_UNKNOWN,          // 0x22 @0x140001608
-        FILE_DEVICE_SECURE_OPEN,      // 0x100 @0x140001618
-        FALSE,                        // @0x14000160e
+        FILE_DEVICE_UNKNOWN,
+        FILE_DEVICE_SECURE_OPEN,
+        FALSE,
         &device_obj
     );
-    if (status < 0) {
-        _mm_lfence();                 // @0x1400015c2
+    if (!NT_SUCCESS(status)) {
         return status;
     }
 
-    // @0x14000162d..0x14000163f
     status = IoCreateSymbolicLink(&g_SymbolicLinkName, &g_DeviceName);
-    if (status < 0) {
-        _mm_lfence();                 // @0x140001643
-        IoDeleteDevice(device_obj);   // @0x14000164b
+    if (!NT_SUCCESS(status)) {
+        IoDeleteDevice(device_obj);
         return status;
     }
 
-    // @0x140001655..0x140001665: initialize all 28 MajorFunction slots to sub_140001d20
     for (int i = 0; i <= IRP_MJ_MAXIMUM_FUNCTION; ++i) {
         DriverObject->MajorFunction[i] = rdp_dispatch_unsupported;
     }
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = rdp_dispatch_create_close;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = rdp_dispatch_create_close;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = rdp_dispatch_device_control;
+    DriverObject->DriverUnload = DriverUnload;
 
-    // @0x140001668..0x14000168f
-    DriverObject->MajorFunction[IRP_MJ_CREATE] = rdp_dispatch_create_close;         // +0x70
-    DriverObject->MajorFunction[IRP_MJ_CLOSE] = rdp_dispatch_create_close;          // +0x80
-    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = rdp_dispatch_device_control; // +0xE0
-    DriverObject->DriverUnload = DriverUnload;                          // +0x68
-
-    // @0x140001693..0x1400016a1: DO_BUFFERED_IO (0x4), clear DO_DEVICE_INITIALIZING (bit 7 = 0x80)
     device_obj->Flags |= DO_BUFFERED_IO;
     device_obj->Flags &= ~DO_DEVICE_INITIALIZING;
 
-    return STATUS_SUCCESS;            // @0x1400016a6
+    return STATUS_SUCCESS;
+}
+
+// Runs on a kernel system thread (KernelMode PreviousMode).  The manual mapper's
+// DriverEntry bootstrap returns immediately afterward, which keeps the temporary
+// NtAddAtom trampoline window limited to the PsCreateSystemThread call.
+static VOID NTAPI rdp_bootstrap_thread(PVOID context) {
+    UNREFERENCED_PARAMETER(context);
+    (void)IoCreateDriver(NULL, rdp_driver_initialize);
+    PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
 // @0x140001d40..0x140001d4e: PE AddressOfEntryPoint (manual-mapped by KDMapper)
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) {
-    UNREFERENCED_PARAMETER(DriverObject);
-    UNREFERENCED_PARAMETER(RegistryPath);
-    // @0x140001d40..0x140001d4e: IoCreateDriver(NULL, sub_1400015a0)
+    // Loaded normally through the service manager: DriverObject is valid.
+    if (DriverObject != NULL) {
+        return rdp_driver_initialize(DriverObject, RegistryPath);
+    }
+
+    // Manual mapping invokes DriverEntry(NULL, NULL) through the NtAddAtom
+    // trampoline.  Spawn the real driver creation on a system thread and return
+    // immediately so the trampoline can be restored without a long race window.
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+    HANDLE thread_handle = NULL;
+    NTSTATUS status = PsCreateSystemThread(
+        &thread_handle,
+        THREAD_ALL_ACCESS,
+        &oa,
+        NULL,
+        NULL,
+        rdp_bootstrap_thread,
+        NULL
+    );
+    if (NT_SUCCESS(status) && thread_handle != NULL) {
+        ZwClose(thread_handle);
+        return STATUS_SUCCESS;
+    }
+    if (thread_handle != NULL) {
+        ZwClose(thread_handle);
+    }
+
+    // Fallback: short synchronous path if system-thread creation is unavailable.
     return IoCreateDriver(NULL, rdp_driver_initialize);
 }
